@@ -361,10 +361,12 @@ function RankingRow({
   row,
   i,
   isMobile,
+  showAchievement = true,
 }: {
   row: PerformanceData["ranking"][0]
   i: number
   isMobile: boolean
+  showAchievement?: boolean
 }) {
   const color = ac(row.achievement)
 
@@ -398,6 +400,9 @@ function RankingRow({
         {isMobile && (
           <div style={{ color: S.muted, fontSize: 11, marginTop: 1 }}>
             {row.jobTitle}
+            {!showAchievement && (
+              <div style={{ marginTop: 2 }}>{formatRupiah(row.value)}</div>
+            )}
           </div>
         )}
       </td>
@@ -414,37 +419,39 @@ function RankingRow({
           {formatRupiahFull(row.value)}
         </td>
       )}
-      <td
-        style={{
-          padding: isMobile ? "12px 12px" : "14px 20px",
-          textAlign: "right",
-        }}
-      >
-        <span
+      {showAchievement && (
+        <td
           style={{
-            color,
-            fontWeight: 800,
-            fontSize: isMobile ? 13 : 14,
-            background: lightBg(row.achievement),
-            padding: "3px 8px",
-            borderRadius: 7,
+            padding: isMobile ? "12px 12px" : "14px 20px",
+            textAlign: "right",
           }}
         >
-          {row.achievement.toFixed(1)}%
-        </span>
-        {isMobile && (
-          <div
+          <span
             style={{
-              color: S.muted,
-              fontSize: 10,
-              marginTop: 2,
-              textAlign: "right",
+              color,
+              fontWeight: 800,
+              fontSize: isMobile ? 13 : 14,
+              background: lightBg(row.achievement),
+              padding: "3px 8px",
+              borderRadius: 7,
             }}
           >
-            {formatRupiah(row.value)}
-          </div>
-        )}
-      </td>
+            {row.achievement.toFixed(1)}%
+          </span>
+          {isMobile && (
+            <div
+              style={{
+                color: S.muted,
+                fontSize: 10,
+                marginTop: 2,
+                textAlign: "right",
+              }}
+            >
+              {formatRupiah(row.value)}
+            </div>
+          )}
+        </td>
+      )}
     </tr>
   )
 }
@@ -456,11 +463,15 @@ export default function PerformanceSales({ user, onBack }: Props) {
     loading,
     error,
     users,
+    teamTodayEmployees,
+    teamMtdEmployees,
   } = useAtlasData()
 
   const { settings } = useAdminSettings()
 
   const [period, setPeriod] = useState<Period>("today")
+
+  const [showSupervisorRanking, setShowSupervisorRanking] = useState(false)
 
   const isMobile = useMobile()
 
@@ -590,6 +601,37 @@ export default function PerformanceSales({ user, onBack }: Props) {
 
   const data =
     period === "today" ? todayData : period === "mtd" ? mtdData : fullMonthData
+
+  const supervisorSource =
+    period === "today" ? teamTodayEmployees : teamMtdEmployees
+
+  const supervisorRanking = supervisorSource
+    .filter(
+      (row) =>
+        isSupervisorJobTitle(row.jobTitle) ||
+        users.some(
+          (candidate) =>
+            niksMatch(candidate.nik, row.nik) &&
+            isSupervisorJobTitle(candidate.jobTitle),
+        ),
+    )
+    .map((row) => {
+      return {
+        rank: 0,
+        nik: row.nik,
+        nama: row.nama,
+        jobTitle:
+          row.jobTitle ||
+          users.find((candidate) => niksMatch(candidate.nik, row.nik))
+            ?.jobTitle ||
+          "SUPERVISOR",
+        value: row.sales,
+        target: 0,
+        achievement: 0,
+      }
+    })
+    .sort((left, right) => right.value - left.value)
+    .map((row, index) => ({ ...row, rank: index + 1 }))
 
   const trend = data.dailyTrend ?? data.monthlyTrend ?? []
 
@@ -1259,7 +1301,7 @@ export default function PerformanceSales({ user, onBack }: Props) {
         </div>
 
         {/* Ranking — hanya NIK terdaftar di USERS */}
-        {data.ranking.length > 0 && (
+        {(data.ranking.length > 0 || supervisorRanking.length > 0) && (
           <div
             style={{
               background: S.card,
@@ -1267,6 +1309,8 @@ export default function PerformanceSales({ user, onBack }: Props) {
               borderRadius: `${cardRadius}px`,
               overflow: "hidden",
               boxShadow: "0 2px 8px rgba(0,0,0,0.04)",
+              display: "flex",
+              flexDirection: "column",
             }}
           >
             <div
@@ -1276,6 +1320,7 @@ export default function PerformanceSales({ user, onBack }: Props) {
                 display: "flex",
                 alignItems: "center",
                 gap: 8,
+                order: 0,
               }}
             >
               <span style={{ fontSize: 16 }}>🏆</span>
@@ -1283,7 +1328,9 @@ export default function PerformanceSales({ user, onBack }: Props) {
                 Ranking — {PERIODS.find((p) => p.key === period)?.label}
               </span>
             </div>
-            <table style={{ width: "100%", borderCollapse: "collapse" }}>
+            {data.ranking.length > 0 && (
+              <div style={{ order: 2 }}>
+              <table style={{ width: "100%", borderCollapse: "collapse" }}>
               <thead>
                 <tr
                   style={{
@@ -1353,7 +1400,112 @@ export default function PerformanceSales({ user, onBack }: Props) {
                   />
                 ))}
               </tbody>
-            </table>
+              </table>
+              </div>
+            )}
+            {supervisorRanking.length > 0 && (
+              <div style={{ order: 1 }}>
+                <button
+                  type="button"
+                  aria-expanded={showSupervisorRanking}
+                  onClick={() =>
+                    setShowSupervisorRanking((isOpen) => !isOpen)
+                  }
+                  style={{
+                    width: "100%",
+                    padding: "14px 16px",
+                    border: 0,
+                    borderTop: `1px solid ${S.border}`,
+                    background: S.card,
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    color: S.text,
+                    fontSize: 13,
+                    fontWeight: 800,
+                    textAlign: "left",
+                    cursor: "pointer",
+                  }}
+                >
+                  <span>SUPERVISOR</span>
+                  <span
+                    aria-hidden="true"
+                    style={{
+                      color: S.sub,
+                      fontSize: 16,
+                      transition: "transform 0.2s ease",
+                      transform: showSupervisorRanking
+                        ? "rotate(180deg)"
+                        : "rotate(0deg)",
+                    }}
+                  >
+                    ▼
+                  </span>
+                </button>
+                {showSupervisorRanking && (
+                  <table style={{ width: "100%", borderCollapse: "collapse" }}>
+                    <thead>
+                      <tr
+                        style={{
+                          borderBottom: `1px solid ${S.border}`,
+                          background: S.bg,
+                        }}
+                      >
+                        <th
+                          style={{
+                            padding: "8px 12px",
+                            color: S.muted,
+                            fontSize: 10,
+                            fontWeight: 700,
+                            textAlign: "left",
+                            textTransform: "uppercase",
+                          }}
+                        >
+                          #
+                        </th>
+                        <th
+                          style={{
+                            padding: "8px 8px",
+                            color: S.muted,
+                            fontSize: 10,
+                            fontWeight: 700,
+                            textAlign: "left",
+                            textTransform: "uppercase",
+                          }}
+                        >
+                          Nama
+                        </th>
+                        {!isMobile && (
+                          <th
+                            style={{
+                              padding: "8px 16px",
+                              color: S.muted,
+                              fontSize: 10,
+                              fontWeight: 700,
+                              textAlign: "right",
+                              textTransform: "uppercase",
+                            }}
+                          >
+                            Sales
+                          </th>
+                        )}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {supervisorRanking.map((row, index) => (
+                        <RankingRow
+                          key={`${row.nik}_${index}`}
+                          row={row}
+                          i={index}
+                          isMobile={isMobile}
+                          showAchievement={false}
+                        />
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+            )}
           </div>
         )}
       </main>

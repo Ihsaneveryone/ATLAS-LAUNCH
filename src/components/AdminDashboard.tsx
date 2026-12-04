@@ -5186,6 +5186,8 @@ export default function AdminDashboard({ user, onLogout }: Props) {
 
   const [jobFilter, setJobFilter] = useState("all")
 
+  const [showSupervisorRanking, setShowSupervisorRanking] = useState(false)
+
   const [sortKey, setSortKey] = useState<SortKey>("achievement")
 
   const [sortOrder, setSortOrder] = useState<SortOrder>("desc")
@@ -5679,6 +5681,28 @@ export default function AdminDashboard({ user, onLogout }: Props) {
       : page === "mtd"
         ? teamMtdEmployees.filter((row) => !isSupervisorRow(row))
         : fullMonthEmployeeRows
+
+  const supervisorSourceRows =
+    page === "today" ? teamTodayEmployees : teamMtdEmployees
+
+  const supervisorRows = supervisorSourceRows
+    .filter(isSupervisorRow)
+    .map((row) => {
+      return {
+        ...row,
+        jobTitle:
+          row.jobTitle ||
+          users.find((candidate) => niksMatch(candidate.nik, row.nik))
+            ?.jobTitle ||
+          "SUPERVISOR",
+      }
+    })
+    .sort(
+      (left, right) =>
+        right.sales - left.sales ||
+        left.nik.localeCompare(right.nik, "id"),
+    )
+    .map((row, index) => ({ ...row, rank: index + 1 }))
 
   const jobTitleOptions = Array.from(
     new Set(employeeRows.map((row) => row.jobTitle || "Tanpa Jabatan")),
@@ -6735,6 +6759,8 @@ export default function AdminDashboard({ user, onLogout }: Props) {
                       borderRadius: `${cardRadius}px`,
                       overflow: "hidden",
                       boxShadow: "0 2px 8px rgba(0,0,0,0.03)",
+                      display: "flex",
+                      flexDirection: "column",
                     }}
                   >
                     <div
@@ -6876,7 +6902,7 @@ export default function AdminDashboard({ user, onLogout }: Props) {
                         Tampil: {sortedEmployeeRows.length} personil
                       </span>
                     </div>
-                    <div style={{ overflowX: "auto" }}>
+                    <div style={{ overflowX: "auto", order: 2 }}>
                       <table
                         style={{
                           width: "100%",
@@ -7522,6 +7548,164 @@ export default function AdminDashboard({ user, onLogout }: Props) {
                         </tbody>
                       </table>
                     </div>
+                    {supervisorRows.length > 0 && (
+                      <div style={{ order: 1 }}>
+                        <button
+                          type="button"
+                          aria-expanded={showSupervisorRanking}
+                          onClick={() =>
+                            setShowSupervisorRanking((isOpen) => !isOpen)
+                          }
+                          style={{
+                            width: "100%",
+                            padding: "14px 20px",
+                            border: 0,
+                            borderTop: `1px solid ${S.border}`,
+                            background: "#fff",
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            color: S.text,
+                            fontSize: 13,
+                            fontWeight: 800,
+                            textAlign: "left",
+                            cursor: "pointer",
+                          }}
+                        >
+                          <span>SUPERVISOR</span>
+                          <span
+                            aria-hidden="true"
+                            style={{
+                              color: S.sub,
+                              fontSize: 16,
+                              transition: "transform 0.2s ease",
+                              transform: showSupervisorRanking
+                                ? "rotate(180deg)"
+                                : "rotate(0deg)",
+                            }}
+                          >
+                            ▼
+                          </span>
+                        </button>
+                        {showSupervisorRanking && (
+                          <div style={{ overflowX: "auto" }}>
+                            <table
+                              style={{
+                                width: "100%",
+                                borderCollapse: "collapse",
+                                minWidth: 460,
+                              }}
+                            >
+                              <thead>
+                                <tr
+                                  style={{
+                                    background: S.bg,
+                                    borderBottom: `1px solid ${S.border}`,
+                                  }}
+                                >
+                                  <th
+                                    style={{
+                                      padding: "9px 14px",
+                                      fontSize: 10,
+                                      fontWeight: 700,
+                                      color: S.muted,
+                                      textTransform: "uppercase",
+                                      textAlign: "left",
+                                    }}
+                                  >
+                                    #
+                                  </th>
+                                  <th
+                                    style={{
+                                      padding: "9px 14px",
+                                      fontSize: 10,
+                                      fontWeight: 700,
+                                      color: S.muted,
+                                      textTransform: "uppercase",
+                                      textAlign: "left",
+                                    }}
+                                  >
+                                    Supervisor
+                                  </th>
+                                  <th
+                                    style={{
+                                      padding: "9px 14px",
+                                      fontSize: 10,
+                                      fontWeight: 700,
+                                      color: S.muted,
+                                      textTransform: "uppercase",
+                                      textAlign: "right",
+                                    }}
+                                  >
+                                    Sales
+                                  </th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {supervisorRows.map((row, index) => {
+                                  return (
+                                    <tr
+                                      key={row.nik}
+                                      style={{
+                                        borderBottom: `1px solid ${S.border}`,
+                                        background:
+                                          index % 2 === 0 ? "#fff" : S.bg,
+                                      }}
+                                    >
+                                      <td
+                                        style={{
+                                          padding: "10px 14px",
+                                          color: S.muted,
+                                          fontSize: 12,
+                                          fontWeight: 700,
+                                        }}
+                                      >
+                                        {index < 3
+                                          ? ["🥇", "🥈", "🥉"][index]
+                                          : `#${row.rank}`}
+                                      </td>
+                                      <td style={{ padding: "10px 14px" }}>
+                                        <div
+                                          style={{
+                                            color: S.text,
+                                            fontSize: 12,
+                                            fontWeight: 700,
+                                          }}
+                                        >
+                                          {row.nama}
+                                        </div>
+                                        <div
+                                          style={{
+                                            color: S.muted,
+                                            fontSize: 10,
+                                            fontFamily: "monospace",
+                                            marginTop: 1,
+                                          }}
+                                        >
+                                          {row.nik} · {row.jobTitle}
+                                        </div>
+                                      </td>
+                                      <td
+                                        style={{
+                                          padding: "10px 14px",
+                                          textAlign: "right",
+                                          color: S.text,
+                                          fontSize: 12,
+                                          fontWeight: 800,
+                                          whiteSpace: "nowrap",
+                                        }}
+                                      >
+                                        {formatRupiahFull(row.sales)}
+                                      </td>
+                                    </tr>
+                                  )
+                                })}
+                              </tbody>
+                            </table>
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
               </>
