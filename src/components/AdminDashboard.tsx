@@ -63,7 +63,7 @@ import {
 } from "../services/sidUpdateTracker"
 
 import {
-  fetchTvVideoBlob,
+  fetchTvVideoBlobCached,
   fetchTvMedia,
   fetchTvSocialVideos,
   TV_MEDIA_FOLDER_URL,
@@ -1094,6 +1094,26 @@ function TVSlideshow({
       ? activeVideo.id
       : ""
 
+  const nextDriveVideo = Array.from(
+    { length: slides.length },
+    (_, index) => slides[(activeSlide + index + 1) % slides.length],
+  ).find(
+    (slide) =>
+      slide.media?.mimeType.startsWith("video/") &&
+      slide.media.mimeType !== "video/youtube" &&
+      slide.media.mimeType !== "video/tiktok",
+  )?.media
+
+  const nextDriveVideoId = nextDriveVideo?.id ?? ""
+
+  useEffect(() => {
+    if (!nextDriveVideoId) return
+
+    void fetchTvVideoBlobCached(nextDriveVideoId).catch((error: unknown) => {
+      console.error("[TV] Gagal memuat awal video berikutnya:", error)
+    })
+  }, [nextDriveVideoId])
+
   useEffect(() => {
     setLoadedTvVideoId("")
 
@@ -1119,7 +1139,7 @@ function TVSlideshow({
     setDriveVideoError("")
     setDriveVideoProgress(0)
 
-    void fetchTvVideoBlob(activeDriveVideoId, (loadedBytes, totalBytes) => {
+    void fetchTvVideoBlobCached(activeDriveVideoId, (loadedBytes, totalBytes) => {
       if (!cancelled) {
         setDriveVideoProgress(Math.floor((loadedBytes / totalBytes) * 100))
       }

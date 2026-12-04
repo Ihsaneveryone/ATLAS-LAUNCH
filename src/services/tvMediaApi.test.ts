@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { decodeTvVideoChunk, fetchTvSocialVideos, fetchTvVideoBlob, getYouTubeVideoId, parseTvMediaList } from './tvMediaApi'
+import { decodeTvVideoChunk, fetchTvSocialVideos, fetchTvVideoBlobCached, getYouTubeVideoId, parseTvMediaList } from './tvMediaApi'
 
 describe('decodeTvVideoChunk', () => {
   it('decodes binary bytes from a base64 video chunk', () => {
@@ -13,7 +13,7 @@ describe('decodeTvVideoChunk', () => {
 describe('fetchTvVideoBlob', () => {
   afterEach(() => vi.unstubAllGlobals())
 
-  it('assembles a video blob from the Apps Script JSONP response', async () => {
+  it('downloads a video once and reuses the cached blob for later requests', async () => {
     const bytes = new Uint8Array([0, 1, 127, 128, 255])
     const script = { src: '', onerror: null as (() => void) | null, remove: vi.fn() }
     const fakeWindow: Record<string, unknown> = {
@@ -43,10 +43,17 @@ describe('fetchTvVideoBlob', () => {
     vi.stubGlobal('window', fakeWindow)
     vi.stubGlobal('document', fakeDocument)
 
-    const blob = await fetchTvVideoBlob('video-12345678')
+    const [blob, reusedBlob] = await Promise.all([
+      fetchTvVideoBlobCached('video-12345678'),
+      fetchTvVideoBlobCached('video-12345678'),
+    ])
 
     expect(blob.type).toBe('video/mp4')
     expect(new Uint8Array(await blob.arrayBuffer())).toEqual(bytes)
+    expect(reusedBlob).toBe(blob)
+    expect(fakeDocument.createElement).toHaveBeenCalledTimes(1)
+    await expect(fetchTvVideoBlobCached('video-12345678')).resolves.toBe(blob)
+    expect(fakeDocument.createElement).toHaveBeenCalledTimes(1)
   })
 })
 

@@ -3,6 +3,15 @@ const TV_MEDIA_ENDPOINT = 'https://script.google.com/macros/s/AKfycbyIL8ZMvUw81m
 const TV_SETTINGS_SHEET_ID = '1CBz9oPc9FMiEu545NX-wJZl_fzUsX_rqggtVwaAlM7k'
 const TV_SETTINGS_MEDIA_GID = '1579358833'
 export const TV_VIDEO_CHUNK_SIZE = 4 * 1024 * 1024
+const tvVideoBlobCache = new Map<string, Blob>()
+const tvVideoBlobRequests = new Map<
+  string,
+  {
+    promise: Promise<Blob>
+    listeners: Set<(loadedBytes: number, totalBytes: number) => void>
+    progress: { loadedBytes: number; totalBytes: number } | null
+  }
+>()
 
 export interface TvMediaSlide {
   id: string
@@ -320,6 +329,53 @@ export async function fetchTvVideoBlob(
     return buffer
   })
   return new Blob(blobParts, { type: firstChunk.mimeType })
+}
+
+export function fetchTvVideoBlobCached(
+  id: string,
+  onProgress?: (loadedBytes: number, totalBytes: number) => void,
+): Promise<Blob> {
+  const cachedBlob = tvVideoBlobCache.get(id)
+  if (cachedBlob) {
+    onProgress?.(cachedBlob.size, cachedBlob.size)
+    return Promise.resolve(cachedBlob)
+  }
+
+  const existingRequest = tvVideoBlobRequests.get(id)
+  if (existingRequest) {
+    if (onProgress) {
+      existingRequest.listeners.add(onProgress)
+      if (existingRequest.progress) {
+        onProgress(
+          existingRequest.progress.loadedBytes,
+          existingRequest.progress.totalBytes,
+        )
+      }
+    }
+    return existingRequest.promise
+  }
+
+  const listeners = new Set<(loadedBytes: number, totalBytes: number) => void>()
+  if (onProgress) listeners.add(onProgress)
+  let request: {
+    promise: Promise<Blob>
+    listeners: Set<(loadedBytes: number, totalBytes: number) => void>
+    progress: { loadedBytes: number; totalBytes: number } | null
+  }
+  const promise = fetchTvVideoBlob(id, (loadedBytes, totalBytes) => {
+    request.progress = { loadedBytes, totalBytes }
+    request.listeners.forEach(listener => listener(loadedBytes, totalBytes))
+  })
+    .then(blob => {
+      tvVideoBlobCache.set(id, blob)
+      return blob
+    })
+    .finally(() => {
+      tvVideoBlobRequests.delete(id)
+    })
+  request = { promise, listeners, progress: null }
+  tvVideoBlobRequests.set(id, request)
+  return promise
 }
 
 export async function fetchTvMedia(): Promise<TvMediaSlide[]> {
