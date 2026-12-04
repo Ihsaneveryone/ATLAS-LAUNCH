@@ -398,10 +398,20 @@ function RankingRow({
           </div>
         )}
         {isMobile && (
-          <div style={{ color: S.muted, fontSize: 11, marginTop: 1 }}>
-            {row.jobTitle}
+          <div style={{ marginTop: 2 }}>
+            <div style={{ color: S.muted, fontSize: 11 }}>{row.jobTitle}</div>
             {!showAchievement && (
-              <div style={{ marginTop: 2 }}>{formatRupiah(row.value)}</div>
+              <div
+                style={{
+                  marginTop: 4,
+                  color: S.text,
+                  fontSize: 14,
+                  fontWeight: 800,
+                  lineHeight: 1.3,
+                }}
+              >
+                Sales: {formatRupiahFull(row.value)}
+              </div>
             )}
           </div>
         )}

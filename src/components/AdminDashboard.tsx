@@ -7593,7 +7593,7 @@ export default function AdminDashboard({ user, onLogout }: Props) {
                               style={{
                                 width: "100%",
                                 borderCollapse: "collapse",
-                                minWidth: 460,
+                                minWidth: isMobile ? 0 : 460,
                               }}
                             >
                               <thead>
@@ -7627,18 +7627,20 @@ export default function AdminDashboard({ user, onLogout }: Props) {
                                   >
                                     Supervisor
                                   </th>
-                                  <th
-                                    style={{
-                                      padding: "9px 14px",
-                                      fontSize: 10,
-                                      fontWeight: 700,
-                                      color: S.muted,
-                                      textTransform: "uppercase",
-                                      textAlign: "right",
-                                    }}
-                                  >
-                                    Sales
-                                  </th>
+                                  {!isMobile && (
+                                    <th
+                                      style={{
+                                        padding: "9px 14px",
+                                        fontSize: 10,
+                                        fontWeight: 700,
+                                        color: S.muted,
+                                        textTransform: "uppercase",
+                                        textAlign: "right",
+                                      }}
+                                    >
+                                      Sales
+                                    </th>
+                                  )}
                                 </tr>
                               </thead>
                               <tbody>
@@ -7664,7 +7666,13 @@ export default function AdminDashboard({ user, onLogout }: Props) {
                                           ? ["🥇", "🥈", "🥉"][index]
                                           : `#${row.rank}`}
                                       </td>
-                                      <td style={{ padding: "10px 14px" }}>
+                                      <td
+                                        style={{
+                                          padding: isMobile
+                                            ? "10px 8px"
+                                            : "10px 14px",
+                                        }}
+                                      >
                                         <div
                                           style={{
                                             color: S.text,
@@ -7684,8 +7692,21 @@ export default function AdminDashboard({ user, onLogout }: Props) {
                                         >
                                           {row.nik} · {row.jobTitle}
                                         </div>
+                                        {isMobile && (
+                                          <div
+                                            style={{
+                                              marginTop: 4,
+                                              color: S.text,
+                                              fontSize: 14,
+                                              fontWeight: 800,
+                                              lineHeight: 1.3,
+                                            }}
+                                          >
+                                            Sales: {formatRupiahFull(row.sales)}
+                                          </div>
+                                        )}
                                       </td>
-                                      <td
+                                      {!isMobile && <td
                                         style={{
                                           padding: "10px 14px",
                                           textAlign: "right",
@@ -7696,7 +7717,7 @@ export default function AdminDashboard({ user, onLogout }: Props) {
                                         }}
                                       >
                                         {formatRupiahFull(row.sales)}
-                                      </td>
+                                      </td>}
                                     </tr>
                                   )
                                 })}
