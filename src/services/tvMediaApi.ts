@@ -2,6 +2,7 @@ export const TV_MEDIA_FOLDER_URL = 'https://drive.google.com/drive/folders/164IT
 const TV_MEDIA_ENDPOINT = 'https://script.google.com/macros/s/AKfycbyIL8ZMvUw81mrYBVUKpN2DqelSJm7wkgtR-5vHkeLvDbu0qORZxhc86RBdRp5hUrme/exec'
 const TV_SETTINGS_SHEET_ID = '1CBz9oPc9FMiEu545NX-wJZl_fzUsX_rqggtVwaAlM7k'
 const TV_SETTINGS_MEDIA_GID = '1579358833'
+export const TV_VIDEO_CHUNK_SIZE = 4 * 1024 * 1024
 
 export interface TvMediaSlide {
   id: string
@@ -12,8 +13,17 @@ export interface TvMediaSlide {
   durationSeconds?: number
 }
 
-interface TvMediaResponse {
-  data?: unknown
+interface TvVideoChunk {
+  id: string
+  chunk: number
+  start: number
+  total: number
+  mimeType: string
+  base64: string
+}
+
+interface TvMediaJsonpResponse<T> {
+  data?: T
   error?: string
 }
 
@@ -165,19 +175,22 @@ export function parseTvMediaList(value: unknown): TvMediaSlide[] {
         : {}),
       url: mimeType.startsWith('image/')
         ? `https://lh3.googleusercontent.com/d/${encodeURIComponent(id)}=w1920`
-        : mimeType.startsWith('video/')
-          ? `https://drive.usercontent.google.com/download?id=${encodeURIComponent(id)}&export=download`
         : url,
     }]
   })
 }
 
-export async function fetchTvMedia(): Promise<TvMediaSlide[]> {
+function requestTvMediaJsonp<T>(
+  parameters: Record<string, string>,
+  timeoutMessage: string,
+): Promise<T> {
   return new Promise((resolve, reject) => {
     const callbackName = `__atlasTvMediaCallback_${Date.now()}_${Math.random().toString(36).slice(2)}`
     const script = document.createElement('script')
     const url = new URL(TV_MEDIA_ENDPOINT)
-    url.searchParams.set('action', 'listTvMedia')
+    for (const [key, value] of Object.entries(parameters)) {
+      url.searchParams.set(key, value)
+    }
     url.searchParams.set('callback', callbackName)
     url.searchParams.set('t', String(Date.now()))
 
@@ -188,29 +201,131 @@ export async function fetchTvMedia(): Promise<TvMediaSlide[]> {
     }
     const timeout = window.setTimeout(() => {
       cleanup()
-      reject(new Error('Waktu tunggu daftar media TV dari Apps Script habis.'))
-    }, 30_000)
+      reject(new Error(timeoutMessage))
+    }, 60_000)
 
     Object.defineProperty(window, callbackName, {
       configurable: true,
-      value: (result: TvMediaResponse) => {
+      value: (result: TvMediaJsonpResponse<T>) => {
         cleanup()
         if (result.error) {
           reject(new Error(result.error))
           return
         }
-        try {
-          resolve(parseTvMediaList(result.data))
-        } catch (error) {
-          reject(error)
+        if (result.data === undefined) {
+          reject(new Error('Apps Script tidak mengirim data media TV.'))
+          return
         }
+        resolve(result.data)
       },
     })
     script.onerror = () => {
       cleanup()
-      reject(new Error('Tidak dapat memuat daftar media TV dari Apps Script.'))
+      reject(new Error('Tidak dapat menghubungi Apps Script untuk media TV.'))
     }
     script.src = url.toString()
     document.head.appendChild(script)
   })
+}
+
+export function decodeTvVideoChunk(base64: string): Uint8Array {
+  const binary = atob(base64)
+  const bytes = new Uint8Array(binary.length)
+  for (let index = 0; index < binary.length; index += 1) {
+    bytes[index] = binary.charCodeAt(index)
+  }
+  return bytes
+}
+
+async function requestTvVideoChunk(id: string, chunk: number): Promise<TvVideoChunk> {
+  return requestTvMediaJsonp<TvVideoChunk>(
+    { action: 'getTvVideoChunk', id, chunk: String(chunk) },
+    `Waktu tunggu bagian video TV ${chunk + 1} habis.`,
+  )
+}
+
+export async function fetchTvVideoBlob(
+  id: string,
+  onProgress?: (loadedBytes: number, totalBytes: number) => void,
+): Promise<Blob> {
+  const firstChunk = await requestTvVideoChunk(id, 0)
+  if (Array.isArray(firstChunk) || typeof firstChunk !== 'object' || firstChunk === null) {
+    throw new Error('Apps Script TV belum diperbarui untuk mengirim video. Perbarui dan deploy apps-script/TvMediaApi.gs.')
+  }
+  if (
+    firstChunk.id !== id ||
+    firstChunk.chunk !== 0 ||
+    firstChunk.start !== 0 ||
+    !Number.isSafeInteger(firstChunk.total) ||
+    firstChunk.total <= 0 ||
+    !firstChunk.mimeType.startsWith('video/') ||
+    typeof firstChunk.base64 !== 'string'
+  ) {
+    throw new Error('Apps Script mengirim metadata video TV yang tidak valid.')
+  }
+
+  const totalChunks = Math.ceil(firstChunk.total / TV_VIDEO_CHUNK_SIZE)
+  const chunks: Uint8Array[] = new Array(totalChunks)
+  chunks[0] = decodeTvVideoChunk(firstChunk.base64)
+  if (chunks[0].byteLength !== Math.min(TV_VIDEO_CHUNK_SIZE, firstChunk.total)) {
+    throw new Error('Ukuran bagian video TV pertama tidak sesuai.')
+  }
+  let loadedBytes = chunks[0].byteLength
+  onProgress?.(loadedBytes, firstChunk.total)
+
+  for (let startChunk = 1; startChunk < totalChunks; startChunk += 3) {
+    const batch = Array.from(
+      { length: Math.min(3, totalChunks - startChunk) },
+      (_, index) => startChunk + index,
+    )
+    const batchResults = await Promise.all(
+      batch.map(chunk => requestTvVideoChunk(id, chunk)),
+    )
+
+    batchResults.forEach((result, index) => {
+      const chunkIndex = batch[index]
+      const expectedStart = chunkIndex * TV_VIDEO_CHUNK_SIZE
+      if (
+        result.id !== id ||
+        result.chunk !== chunkIndex ||
+        result.start !== expectedStart ||
+        result.total !== firstChunk.total ||
+        result.mimeType !== firstChunk.mimeType ||
+        typeof result.base64 !== 'string'
+      ) {
+        throw new Error(`Apps Script mengirim bagian video TV ${chunkIndex + 1} yang tidak valid.`)
+      }
+
+      const bytes = decodeTvVideoChunk(result.base64)
+      const expectedLength = Math.min(
+        TV_VIDEO_CHUNK_SIZE,
+        firstChunk.total - expectedStart,
+      )
+      if (bytes.byteLength !== expectedLength) {
+        throw new Error(`Ukuran bagian video TV ${chunkIndex + 1} tidak sesuai.`)
+      }
+      chunks[chunkIndex] = bytes
+      loadedBytes += bytes.byteLength
+    })
+    onProgress?.(loadedBytes, firstChunk.total)
+  }
+
+  if (loadedBytes !== firstChunk.total) {
+    throw new Error('Video TV yang diterima ukurannya tidak sesuai.')
+  }
+
+  const blobParts = chunks.map((chunk) => {
+    const buffer = new ArrayBuffer(chunk.byteLength)
+    new Uint8Array(buffer).set(chunk)
+    return buffer
+  })
+  return new Blob(blobParts, { type: firstChunk.mimeType })
+}
+
+export async function fetchTvMedia(): Promise<TvMediaSlide[]> {
+  const data = await requestTvMediaJsonp<unknown>(
+    { action: 'listTvMedia' },
+    'Waktu tunggu daftar media TV dari Apps Script habis.',
+  )
+  return parseTvMediaList(data)
 }

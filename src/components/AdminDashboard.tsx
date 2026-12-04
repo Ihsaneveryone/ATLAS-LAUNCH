@@ -63,6 +63,7 @@ import {
 } from "../services/sidUpdateTracker"
 
 import {
+  fetchTvVideoBlob,
   fetchTvMedia,
   fetchTvSocialVideos,
   TV_MEDIA_FOLDER_URL,
@@ -152,8 +153,6 @@ const TV_SID_SIGNATURE_INTERVAL_MS = 60_000
 const TV_SUMMARY_SLIDE_DURATION_MS = 20_000
 
 const TV_DRIVE_TIKTOK_MEDIA_ID = "1no3gMaS3Z_dPO2dAU1t7QdZZwgUgGUz4"
-
-const DEFAULT_TV_TIKTOK_POST_ID = "7694569713191505172"
 
 const TV_SOCIAL_AUDIO_STORAGE_KEY = "atlas-tv-social-audio-enabled"
 
@@ -562,9 +561,13 @@ function TVSlideshow({
 
   const [failedTvVideoId, setFailedTvVideoId] = useState("")
 
-  const [drivePlayerTvVideoId, setDrivePlayerTvVideoId] = useState("")
-
   const [tvVideoErrorCode, setTvVideoErrorCode] = useState<number | null>(null)
+
+  const [driveVideoBlobUrl, setDriveVideoBlobUrl] = useState("")
+
+  const [driveVideoError, setDriveVideoError] = useState("")
+
+  const [driveVideoProgress, setDriveVideoProgress] = useState(0)
 
   const [socialAudioEnabled, setSocialAudioEnabled] = useState(() => {
     try {
@@ -581,7 +584,7 @@ function TVSlideshow({
 
   const socialAudioEnabledRef = useRef(socialAudioEnabled)
 
-  const tvVideoRef = useRef<HTMLVideoElement>(null)
+  const driveVideoRef = useRef<HTMLVideoElement>(null)
 
   const tiktokPlayerRef = useRef<HTMLIFrameElement>(null)
 
@@ -1084,6 +1087,13 @@ function TVSlideshow({
 
   const activeVideoId = activeVideo?.id ?? ""
 
+  const activeDriveVideoId =
+    activeVideo &&
+    activeVideo.mimeType !== "video/youtube" &&
+    activeVideo.mimeType !== "video/tiktok"
+      ? activeVideo.id
+      : ""
+
   useEffect(() => {
     setLoadedTvVideoId("")
 
@@ -1091,32 +1101,71 @@ function TVSlideshow({
 
     setFailedTvVideoId("")
 
-    setDrivePlayerTvVideoId("")
-
     setTvVideoErrorCode(null)
+
+    setDriveVideoBlobUrl("")
+
+    setDriveVideoError("")
+
+    setDriveVideoProgress(0)
   }, [activeVideoId])
 
-  const startActiveVideo = () => {
-    const player = tvVideoRef.current
+  useEffect(() => {
+    if (!activeDriveVideoId) return
 
-    if (!player) return
+    let cancelled = false
+    let blobUrl = ""
+    setDriveVideoBlobUrl("")
+    setDriveVideoError("")
+    setDriveVideoProgress(0)
 
-    void player
-      .play()
-      .then(() => {
-        setBlockedTvVideoId("")
-      })
-      .catch((error: unknown) => {
-        if (error instanceof DOMException && error.name === "NotAllowedError") {
-          setBlockedTvVideoId(activeVideoId)
-
+    void fetchTvVideoBlob(activeDriveVideoId, (loadedBytes, totalBytes) => {
+      if (!cancelled) {
+        setDriveVideoProgress(Math.floor((loadedBytes / totalBytes) * 100))
+      }
+    })
+      .then((blob) => {
+        blobUrl = URL.createObjectURL(blob)
+        if (cancelled) {
+          URL.revokeObjectURL(blobUrl)
           return
         }
-
-        console.error("[TV] Gagal memutar video Drive:", error)
-
-        setFailedTvVideoId(activeVideoId)
+        setDriveVideoBlobUrl(blobUrl)
       })
+      .catch((error: unknown) => {
+        if (cancelled) return
+        console.error("[TV] Gagal mengambil video dari folder Drive:", error)
+        setDriveVideoError(
+          error instanceof Error
+            ? error.message
+            : "Video tidak dapat diambil dari folder Drive.",
+        )
+        setFailedTvVideoId(activeDriveVideoId)
+      })
+
+    return () => {
+      cancelled = true
+      if (blobUrl) URL.revokeObjectURL(blobUrl)
+    }
+  }, [activeDriveVideoId])
+
+  const startActiveDriveVideo = () => {
+    const player = driveVideoRef.current
+    if (!player) return
+
+    player.muted = false
+    player.volume = 1
+    void player.play().then(
+      () => setBlockedTvVideoId(""),
+      (error: unknown) => {
+        if (error instanceof DOMException && error.name === "NotAllowedError") {
+          setBlockedTvVideoId(activeDriveVideoId)
+          return
+        }
+        console.error("[TV] Pemutar browser menolak video Drive:", error)
+        setDriveVideoError("Browser tidak dapat memutar video dari Drive.")
+      },
+    )
   }
 
   const activeTikTokId =
@@ -1536,9 +1585,19 @@ function TVSlideshow({
 
     const activeMedia = currentSlide?.media
 
-    const isVideoSlide = activeMedia?.mimeType.startsWith("video/") ?? false
+    if (
+      activeMedia?.mimeType.startsWith("video/") &&
+      activeMedia.mimeType !== "video/youtube" &&
+      activeMedia.mimeType !== "video/tiktok"
+    ) {
+      return
+    }
 
-    if (isVideoSlide) return
+    const isSocialVideo =
+      activeMedia?.mimeType === "video/youtube" ||
+      activeMedia?.mimeType === "video/tiktok"
+
+    if (isSocialVideo) return
 
     const isMediaSlide = activeSlideKey?.startsWith("media-") ?? false
 
@@ -1963,6 +2022,27 @@ function TVSlideshow({
                   />
                 ))}
               </div>
+              <button
+                type="button"
+                aria-label="Next slide"
+                onClick={advanceToNextSlide}
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 4,
+                  padding: "5px 8px",
+                  border: "1px solid rgba(214,195,190,0.2)",
+                  borderRadius: 999,
+                  background: "rgba(255,255,255,0.06)",
+                  color: "rgba(248,250,252,0.78)",
+                  fontSize: 11,
+                  fontWeight: 700,
+                  cursor: "pointer",
+                  flexShrink: 0,
+                }}
+              >
+                Next <span aria-hidden="true">›</span>
+              </button>
             </div>
           </div>
 
@@ -2670,195 +2750,114 @@ function TVSlideshow({
                       background: "#000",
                     }}
                   >
-                    {drivePlayerTvVideoId === active.media.id ? (
-                      <iframe
-                        title={active.media.name}
-                        src={`https://drive.google.com/file/d/${encodeURIComponent(active.media.id)}/preview?autoplay=1`}
-                        allow="autoplay; fullscreen"
-                        allowFullScreen
+                    {driveVideoBlobUrl && (
+                      <video
+                        ref={driveVideoRef}
+                        key={active.media.id}
+                        aria-label={active.media.name}
+                        src={driveVideoBlobUrl}
+                        autoPlay
+                        playsInline
+                        controls
+                        preload="auto"
+                        onCanPlay={() => {
+                          setLoadedTvVideoId(active.media?.id ?? "")
+                          startActiveDriveVideo()
+                        }}
+                        onPlaying={() => {
+                          setLoadedTvVideoId(active.media?.id ?? "")
+                          setBlockedTvVideoId("")
+                        }}
+                        onEnded={advanceToNextSlide}
+                        onError={() => {
+                          setDriveVideoError(
+                            "Browser tidak dapat memutar video yang diterima dari Drive.",
+                          )
+                          setFailedTvVideoId(active.media?.id ?? "")
+                        }}
                         style={{
                           display: "block",
                           width: "100%",
                           height: "100%",
-                          border: 0,
+                          objectFit: "contain",
                           background: "#000",
                         }}
                       />
-                    ) : (
-                      <>
-                        <video
-                          ref={tvVideoRef}
-                          key={active.media.id}
-                          aria-label={active.media.name}
-                          src={active.media.url}
-                          autoPlay
-                          playsInline
-                          preload="auto"
-                          onCanPlay={startActiveVideo}
-                          onPlaying={() => {
-                            setLoadedTvVideoId(active.media?.id ?? "")
-
-                            setBlockedTvVideoId("")
-                          }}
-                          onWaiting={() => setLoadedTvVideoId("")}
-                          onEnded={advanceToNextSlide}
-                          onError={(event) => {
-                            const code = event.currentTarget.error?.code ?? null
-
-                            console.error(
-                              "[TV] Video Drive gagal dimuat lewat pemutar browser.",
-                              { code, mediaId: active.media?.id },
-                            )
-
-                            setTvVideoErrorCode(code)
-
-                            if (code === 4) {
-                              setDrivePlayerTvVideoId(active.media?.id ?? "")
-                            } else {
-                              setFailedTvVideoId(active.media?.id ?? "")
-                            }
-                          }}
+                    )}
+                    {driveVideoError ? (
+                      <div
+                        role="alert"
+                        style={{
+                          position: "absolute",
+                          inset: 0,
+                          display: "grid",
+                          placeContent: "center",
+                          justifyItems: "center",
+                          gap: 12,
+                          padding: 24,
+                          background: "rgba(0,0,0,.82)",
+                          color: "#fff",
+                          textAlign: "center",
+                          fontSize: 16,
+                        }}
+                      >
+                        <span>Video tidak dapat dimuat dari Google Drive.</span>
+                        <span style={{ maxWidth: 680, color: "#cbd5e1", fontSize: 13 }}>
+                          {driveVideoError}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={advanceToNextSlide}
                           style={{
-                            display: "block",
-                            width: "100%",
-                            height: "100%",
-                            objectFit: "contain",
-                            border: 0,
-                            background: "#000",
+                            border: "1px solid rgba(255,255,255,.3)",
+                            borderRadius: 6,
+                            padding: "9px 14px",
+                            background: "rgba(255,255,255,.08)",
+                            color: "#fff",
+                            fontWeight: 800,
+                            cursor: "pointer",
                           }}
-                        />
-                        {blockedTvVideoId === active.media.id ? (
-                          <div
-                            style={{
-                              position: "absolute",
-                              inset: 0,
-                              display: "grid",
-                              placeContent: "center",
-                              justifyItems: "center",
-                              gap: 12,
-                              background: "rgba(0,0,0,.55)",
-                              color: "#fff",
-                              textAlign: "center",
-                              fontSize: 18,
-                            }}
-                          >
-                            <span>
-                              Browser memblokir pemutaran otomatis dengan suara.
-                            </span>
-                            <button
-                              type="button"
-                              onClick={startActiveVideo}
-                              style={{
-                                border: "1px solid rgba(242,197,17,.65)",
-                                borderRadius: 8,
-                                padding: "12px 18px",
-                                background: "#d9271c",
-                                color: "#fff",
-                                fontSize: 18,
-                                fontWeight: 800,
-                                cursor: "pointer",
-                              }}
-                            >
-                              Putar dengan suara
-                            </button>
-                          </div>
-                        ) : failedTvVideoId === active.media.id ? (
-                          <div
-                            role="alert"
-                            style={{
-                              position: "absolute",
-                              inset: 0,
-                              display: "grid",
-                              placeContent: "center",
-                              justifyItems: "center",
-                              gap: 12,
-                              padding: 24,
-                              background: "rgba(0,0,0,.82)",
-                              color: "#fff",
-                              textAlign: "center",
-                              fontSize: 18,
-                            }}
-                          >
-                            <span>
-                              Pemutar browser gagal membuka video Drive
-                              {tvVideoErrorCode
-                                ? ` (kode ${tvVideoErrorCode})`
-                                : ""}
-                              .
-                            </span>
-                            <span
-                              style={{
-                                maxWidth: 680,
-                                color: "#cbd5e1",
-                                fontSize: 14,
-                              }}
-                            >
-                              Akses link Drive sudah terbuka; coba pemutar resmi
-                              Drive atau periksa format video.
-                            </span>
-                            <div
-                              style={{
-                                display: "flex",
-                                flexWrap: "wrap",
-                                justifyContent: "center",
-                                gap: 10,
-                              }}
-                            >
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setDrivePlayerTvVideoId(
-                                    active.media?.id ?? "",
-                                  )
-                                }
-                                style={{
-                                  border: "1px solid rgba(242,197,17,.65)",
-                                  borderRadius: 6,
-                                  padding: "9px 14px",
-                                  background: "rgba(242,197,17,.14)",
-                                  color: "#fff8e1",
-                                  fontWeight: 800,
-                                  cursor: "pointer",
-                                }}
-                              >
-                                Coba pemutar Google Drive
-                              </button>
-                              <button
-                                type="button"
-                                onClick={advanceToNextSlide}
-                                style={{
-                                  border: "1px solid rgba(255,255,255,.3)",
-                                  borderRadius: 6,
-                                  padding: "9px 14px",
-                                  background: "rgba(255,255,255,.08)",
-                                  color: "#fff",
-                                  fontWeight: 800,
-                                  cursor: "pointer",
-                                }}
-                              >
-                                Lanjut
-                              </button>
-                            </div>
-                          </div>
-                        ) : (
-                          loadedTvVideoId !== active.media.id && (
-                            <div
-                              style={{
-                                position: "absolute",
-                                inset: 0,
-                                display: "grid",
-                                placeContent: "center",
-                                background: "rgba(0,0,0,.3)",
-                                color: "#fff",
-                                textAlign: "center",
-                                fontSize: 18,
-                              }}
-                            >
-                              Memuat video dari Google Drive…
-                            </div>
-                          )
-                        )}
-                      </>
+                        >
+                          Lanjut
+                        </button>
+                      </div>
+                    ) : !driveVideoBlobUrl || loadedTvVideoId !== active.media.id ? (
+                      <div
+                        style={{
+                          position: "absolute",
+                          inset: 0,
+                          display: "grid",
+                          placeContent: "center",
+                          background: "rgba(0,0,0,.3)",
+                          color: "#fff",
+                          textAlign: "center",
+                          fontSize: 18,
+                        }}
+                      >
+                        {driveVideoBlobUrl
+                          ? "Menyiapkan pemutar video…"
+                          : `Mengambil video dari Drive… ${driveVideoProgress}%`}
+                      </div>
+                    ) : null}
+                    {blockedTvVideoId === active.media.id && !driveVideoError && (
+                      <div
+                        role="status"
+                        style={{
+                          position: "absolute",
+                          inset: 0,
+                          display: "grid",
+                          placeContent: "center",
+                          padding: 24,
+                          background: "rgba(0,0,0,.72)",
+                          color: "#fff",
+                          textAlign: "center",
+                          fontSize: 16,
+                        }}
+                      >
+                        Browser memblokir autoplay dengan suara. Izinkan autoplay
+                        bersuara untuk situs ini di pengaturan browser/TV agar video
+                        dapat diputar otomatis dengan suara.
+                      </div>
                     )}
                   </div>
                 ) : active.media.mimeType === "application/pdf" ? (
@@ -5178,9 +5177,7 @@ export default function AdminDashboard({ user, onLogout }: Props) {
 
   const [tvMediaRefreshKey, setTvMediaRefreshKey] = useState(0)
 
-  const [tvSocialVideos, setTvSocialVideos] = useState<TvSocialVideo[]>([
-    { provider: "tiktok", id: DEFAULT_TV_TIKTOK_POST_ID },
-  ])
+  const [tvSocialVideos, setTvSocialVideos] = useState<TvSocialVideo[]>([])
 
   const [tvSocialVideosError, setTvSocialVideosError] = useState("")
 
@@ -5242,11 +5239,7 @@ export default function AdminDashboard({ user, onLogout }: Props) {
 
       if (tiktokResult.status === "fulfilled") {
         if (!cancelled) {
-          setTvSocialVideos(
-            tiktokResult.value.length > 0
-              ? tiktokResult.value
-              : [{ provider: "tiktok", id: DEFAULT_TV_TIKTOK_POST_ID }],
-          )
+          setTvSocialVideos(tiktokResult.value)
 
           setTvSocialVideosError("")
         }

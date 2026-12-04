@@ -1,5 +1,54 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { fetchTvSocialVideos, getYouTubeVideoId, parseTvMediaList } from './tvMediaApi'
+import { decodeTvVideoChunk, fetchTvSocialVideos, fetchTvVideoBlob, getYouTubeVideoId, parseTvMediaList } from './tvMediaApi'
+
+describe('decodeTvVideoChunk', () => {
+  it('decodes binary bytes from a base64 video chunk', () => {
+    const expected = new Uint8Array([0, 1, 127, 128, 255])
+    const encoded = btoa(String.fromCharCode(...expected))
+
+    expect(decodeTvVideoChunk(encoded)).toEqual(expected)
+  })
+})
+
+describe('fetchTvVideoBlob', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('assembles a video blob from the Apps Script JSONP response', async () => {
+    const bytes = new Uint8Array([0, 1, 127, 128, 255])
+    const script = { src: '', onerror: null as (() => void) | null, remove: vi.fn() }
+    const fakeWindow: Record<string, unknown> = {
+      setTimeout: globalThis.setTimeout,
+      clearTimeout: globalThis.clearTimeout,
+    }
+    const fakeDocument = {
+      createElement: vi.fn(() => script),
+      head: {
+        appendChild: vi.fn((element: typeof script) => {
+          const callbackName = new URL(element.src).searchParams.get('callback')
+          const callback = callbackName ? fakeWindow[callbackName] : null
+          if (typeof callback !== 'function') throw new Error('JSONP callback missing')
+          callback({
+            data: {
+              id: 'video-12345678',
+              chunk: 0,
+              start: 0,
+              total: bytes.byteLength,
+              mimeType: 'video/mp4',
+              base64: btoa(String.fromCharCode(...bytes)),
+            },
+          })
+        }),
+      },
+    }
+    vi.stubGlobal('window', fakeWindow)
+    vi.stubGlobal('document', fakeDocument)
+
+    const blob = await fetchTvVideoBlob('video-12345678')
+
+    expect(blob.type).toBe('video/mp4')
+    expect(new Uint8Array(await blob.arrayBuffer())).toEqual(bytes)
+  })
+})
 
 describe('parseTvMediaList', () => {
   afterEach(() => vi.unstubAllGlobals())
@@ -16,7 +65,7 @@ describe('parseTvMediaList', () => {
     ])).toEqual([
       { id: 'image-1', name: 'Poster.jpg', mimeType: 'image/jpeg', updatedAt: '2026-10-09T00:00:00Z', url: 'https://lh3.googleusercontent.com/d/image-1=w1920' },
       { id: 'pdf-1', name: 'Schedule.pdf', mimeType: 'application/pdf', updatedAt: '2026-10-09T00:00:00Z', url: 'https://drive.google.com/file/d/pdf-1/preview' },
-      { id: 'video-1', name: 'Promo.mp4', mimeType: 'video/mp4', updatedAt: '2026-10-09T00:00:00Z', durationSeconds: 91, url: 'https://drive.usercontent.google.com/download?id=video-1&export=download' },
+      { id: 'video-1', name: 'Promo.mp4', mimeType: 'video/mp4', updatedAt: '2026-10-09T00:00:00Z', durationSeconds: 91, url: 'https://drive.google.com/file/d/video-1/preview' },
     ])
   })
 
@@ -26,9 +75,9 @@ describe('parseTvMediaList', () => {
       { id: 'invalid', name: 'Invalid.mp4', mimeType: 'video/mp4', durationSeconds: 0, url: 'https://drive.google.com/file/d/invalid/preview' },
       { id: 'valid', name: 'Valid.mp4', mimeType: 'video/mp4', durationSeconds: 12.2, url: 'https://drive.google.com/file/d/valid/preview' },
     ])).toEqual([
-      { id: 'missing', name: 'Processing.mp4', mimeType: 'video/mp4', updatedAt: '', url: 'https://drive.usercontent.google.com/download?id=missing&export=download' },
-      { id: 'invalid', name: 'Invalid.mp4', mimeType: 'video/mp4', updatedAt: '', url: 'https://drive.usercontent.google.com/download?id=invalid&export=download' },
-      { id: 'valid', name: 'Valid.mp4', mimeType: 'video/mp4', updatedAt: '', durationSeconds: 13, url: 'https://drive.usercontent.google.com/download?id=valid&export=download' },
+      { id: 'missing', name: 'Processing.mp4', mimeType: 'video/mp4', updatedAt: '', url: 'https://drive.google.com/file/d/missing/preview' },
+      { id: 'invalid', name: 'Invalid.mp4', mimeType: 'video/mp4', updatedAt: '', url: 'https://drive.google.com/file/d/invalid/preview' },
+      { id: 'valid', name: 'Valid.mp4', mimeType: 'video/mp4', updatedAt: '', durationSeconds: 13, url: 'https://drive.google.com/file/d/valid/preview' },
     ])
   })
 
@@ -55,7 +104,7 @@ describe('parseTvMediaList', () => {
     expect(fetchMock).toHaveBeenCalledTimes(3)
   })
 
-  it('uses the fallback TikTok video when the MEDIA TV sheet has no social links', async () => {
+  it('returns no videos when the MEDIA TV sheet has no social links', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(new Response('', { status: 200 })))
 
     await expect(fetchTvSocialVideos()).resolves.toEqual([])
