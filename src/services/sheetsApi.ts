@@ -1,4 +1,5 @@
 import { YTD_PERFORMANCE, type User, type PerformanceData, type EmployeeRank, type KPIItem } from '../data/mockData'
+import { fetchSpreadsheetText } from './spreadsheetFetch'
 
 const SHEET_ID = '1mNGKDPFNnF1Ca0CtNzyriwTE8zjuwdJei0RafXxna38'
 let usersRequestInFlight: Promise<User[]> | null = null
@@ -11,22 +12,25 @@ function sheetUrl(name: string, bust = false, range?: string) {
   return bust ? `${withRange}&_t=${Date.now()}` : withRange
 }
 
-async function fetchCSV(sheetName: string, bustCache = false, range?: string): Promise<string[][]> {
+function sheetQueryUrl(name: string, query: string): string {
+  const url = new URL(sheetUrl(name, true))
+  url.searchParams.set('tq', query)
+  return url.toString()
+}
+
+async function fetchCSV(
+  sheetName: string,
+  bustCache = false,
+  range?: string,
+  timeoutMs = 15_000,
+): Promise<string[][]> {
   const url = sheetUrl(sheetName, bustCache, range)
   if (IS_DEV) console.warn(`[ATLAS] Fetching: "${sheetName}"`, url)
-  const controller = new AbortController()
-  const timeout = setTimeout(() => controller.abort(), 15_000)
-  let res: Response
-  let text: string
-  try {
-    res = await fetch(url, { ...(bustCache ? { cache: 'no-store' as RequestCache } : {}), signal: controller.signal })
-    text = await res.text()
-  } finally {
-    clearTimeout(timeout)
-  }
-  if (IS_DEV) console.warn(`[ATLAS] "${sheetName}" → status=${res.status}, length=${text.length}`)
-  if (!res.ok) throw new Error(`HTTP ${res.status} untuk sheet "${sheetName}"`)
-  if (text.trimStart().startsWith('<!')) throw new Error(`Sheet "${sheetName}" mengembalikan halaman HTML — pastikan spreadsheet di-share "Anyone with the link can view" (bukan hanya link biasa)`)
+  const text = await fetchSpreadsheetText(url, sheetName, {
+    timeoutMs,
+    cache: bustCache ? 'no-store' : 'default',
+  })
+  if (IS_DEV) console.warn(`[ATLAS] "${sheetName}" → length=${text.length}`)
   const rows = parseCSV(text)
   if (IS_DEV) console.warn(`[ATLAS] "${sheetName}" → ${rows.length} baris berhasil di-parse`)
   return rows
@@ -208,6 +212,99 @@ export async function fetchMTD(): Promise<{ dateFrom: string; dateTo: string; ro
     offCuti:        num(col(r, ci('AC'))),
   }))
   return { dateFrom, dateTo, rows }
+}
+
+export interface ProteksiRankingRow {
+  values: string[]
+  percentage: number
+  isKasir: boolean
+}
+
+export interface ProteksiRankingTable {
+  headers: string[]
+  rows: ProteksiRankingRow[]
+}
+
+export interface ProteksiRankings {
+  today: ProteksiRankingTable
+  mtd: ProteksiRankingTable
+}
+
+export type ProteksiPeriod = keyof ProteksiRankings
+
+const proteksiPeriodRequests = new Map<
+  ProteksiPeriod,
+  Promise<ProteksiRankingTable>
+>()
+
+function parsePercentage(value: string): number {
+  const cleaned = value.replace(/[^\d,.-]/g, '')
+  const decimalSeparator = Math.max(cleaned.lastIndexOf(','), cleaned.lastIndexOf('.'))
+  const normalized = decimalSeparator < 0
+    ? cleaned
+    : `${cleaned.slice(0, decimalSeparator).replace(/[,.]/g, '')}.${cleaned.slice(decimalSeparator + 1)}`
+  const parsed = Number(normalized)
+  return Number.isFinite(parsed) ? parsed : 0
+}
+
+function buildProteksiTable(raw: string[][]): ProteksiRankingTable {
+  const headers = [
+    'NIK',
+    'NAMA',
+    'JOB TITLE',
+    'TRX ALL',
+    'TRX OFFLINE',
+    'VALUE',
+    'PRODUK > 300RB (OFFLINE)',
+    'PROTEKSI',
+    'PROTEKSI DARI ONLINE',
+    'CR PROTEKSI',
+  ]
+  const rows = raw
+    .map((source) => {
+      const values = Array.from({ length: 10 }, (_, index) => col(source, index))
+      return {
+        values,
+        percentage: parsePercentage(values[9]),
+        isKasir: values.some((value) => /\bKASIR\b/i.test(value)),
+      }
+    })
+    .filter(({ values }) => values.slice(0, 3).some(Boolean))
+    .sort((a, b) => Number(a.isKasir) - Number(b.isKasir) || b.percentage - a.percentage)
+
+  return { headers, rows }
+}
+
+export function fetchProteksiPeriod(
+  period: ProteksiPeriod,
+): Promise<ProteksiRankingTable> {
+  const existingRequest = proteksiPeriodRequests.get(period)
+  if (existingRequest) return existingRequest
+
+  const query = period === 'today'
+    ? 'select A,B,C,D,E,F,G,H,I,J where A is not null or B is not null or C is not null'
+    : 'select M,N,O,P,Q,R,S,T,U,V where M is not null or N is not null or O is not null'
+  const url = sheetQueryUrl('PROTEKSI', query)
+  let request: Promise<ProteksiRankingTable>
+  request = fetchSpreadsheetText(url, 'PROTEKSI', {
+    timeoutMs: 25_000,
+    retries: 1,
+    cache: 'no-store',
+  })
+    .then((text) => buildProteksiTable(parseCSV(text)))
+    .finally(() => {
+      if (proteksiPeriodRequests.get(period) === request) {
+        proteksiPeriodRequests.delete(period)
+      }
+    })
+  proteksiPeriodRequests.set(period, request)
+  return request
+}
+
+export async function fetchProteksiRankings(): Promise<ProteksiRankings> {
+  const today = await fetchProteksiPeriod('today')
+  const mtd = await fetchProteksiPeriod('mtd')
+  return { today, mtd }
 }
 
 // ─── Build PerformanceData from sheet rows ───────────────────────────────────

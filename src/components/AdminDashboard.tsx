@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from "react"
+import { useState, useEffect, useRef, useCallback, useMemo } from "react"
 
 import azkoLogo from "../imports/logo-azko_ratio-16x9__1_.jpg"
 
@@ -25,6 +25,7 @@ import { isSupervisorJobTitle } from "../services/jobTitle"
 
 
 import {
+  buildDeptPeriodFromSalesByDepartment,
   fetchPencapaianDept,
   type DeptPeriodData,
   type DeptTrendData,
@@ -43,12 +44,19 @@ import { useAdminSettings } from "../context/AdminSettingsContext"
 import { DataLoadingOverlay } from "./LoadingSkeletons"
 
 import ColumnMappingPanel from "./ColumnMappingPanel"
+import ProteksiRanking from "./ProteksiRanking"
+import ProteksiTVSlide from "./ProteksiTVSlide"
 
 import {
   parseIncentiveSheets,
   type IncentiveBoomsaleRow,
   type IncentiveReceiptRow,
 } from "../services/incentiveParser"
+import {
+  fetchProteksiPeriod,
+  type ProteksiRankings,
+  type ProteksiPeriod,
+} from "../services/sheetsApi"
 
 import {
   getTrackedProductArticleKey,
@@ -82,7 +90,7 @@ import {
   Legend,
 } from "recharts"
 
-type NavPage = "today" | "mtd" | "fullmonth" | "ytd" | "dept" | "tv" | "receipt" | "receipt-segment" | "setting"
+type NavPage = "today" | "mtd" | "fullmonth" | "ytd" | "dept" | "proteksi" | "tv" | "receipt" | "receipt-segment" | "setting"
 
 type SortKey = "nama" | "jobTitle" | "sales" | "achievement" | "transaksi" | "upt" | "qty" | "basketSize" | "aur" | "newMember"
 
@@ -98,7 +106,12 @@ type RankingRow = {
   target?: number
 }
 
-type TVSlideKey = "today" | "mtd" | "fullmonth" | "dept" | "receipt" | "incentive_products"
+type TVSlideKey = "today" | "mtd" | "fullmonth" | "proteksi" | "dept" | "receipt" | "incentive_products"
+
+type TVProteksiPage = {
+  period: "today" | "mtd"
+  rows: ProteksiRankings["today"]["rows"]
+}
 
 const TV_DISPLAY_OPTIONS: Array<{
   key: TVSlideKey
@@ -121,6 +134,12 @@ const TV_DISPLAY_OPTIONS: Array<{
     key: "fullmonth",
     label: "Performance Full Month",
     description: "Ranking terhadap target satu bulan penuh",
+  },
+
+  {
+    key: "proteksi",
+    label: "Proteksi Today & MTD",
+    description: "Ranking CR Proteksi Today dan MTD",
   },
 
   {
@@ -276,6 +295,8 @@ function getTVDisplaySettings(): Record<TVSlideKey, boolean> {
     mtd: saved.tv_mtd !== false,
 
     fullmonth: saved.tv_fullmonth !== false,
+
+    proteksi: saved.tv_proteksi !== false,
 
     dept: saved.tv_dept !== false,
 
@@ -480,6 +501,10 @@ function TVSlideshow({
 
   deptTrend,
 
+  deptLoading,
+
+  deptError,
+
   tvMedia,
 
   socialVideos,
@@ -529,6 +554,10 @@ function TVSlideshow({
 
   deptTrend: DeptTrendData | null
 
+  deptLoading: boolean
+
+  deptError: string
+
   tvMedia: TvMediaSlide[]
 
   socialVideos: TvSocialVideo[]
@@ -552,6 +581,19 @@ function TVSlideshow({
   )
 
   const [productsLoading, setProductsLoading] = useState(true)
+
+  const [proteksiRankings, setProteksiRankings] =
+    useState<ProteksiRankings | null>(null)
+
+  const [proteksiLoading, setProteksiLoading] = useState({
+    today: true,
+    mtd: true,
+  })
+
+  const [proteksiError, setProteksiError] = useState({
+    today: "",
+    mtd: "",
+  })
 
   const [failedTvMediaId, setFailedTvMediaId] = useState("")
 
@@ -677,6 +719,55 @@ function TVSlideshow({
   }, [])
 
   useEffect(() => {
+    if (!visibleSlides.proteksi) return
+
+    let cancelled = false
+
+    const loadPeriod = async (period: ProteksiPeriod) => {
+      setProteksiLoading((current) => ({ ...current, [period]: true }))
+      try {
+        const table = await fetchProteksiPeriod(period)
+        if (cancelled) return
+        setProteksiRankings((current) => {
+          const next = {
+            today: current?.today ?? { headers: [], rows: [] },
+            mtd: current?.mtd ?? { headers: [], rows: [] },
+          }
+          next[period] = table
+          return next
+        })
+        setProteksiError((current) => ({ ...current, [period]: "" }))
+      } catch (error) {
+        if (cancelled) return
+        const message =
+          error instanceof Error ? error.message : `Gagal memuat sheet PROTEKSI ${period.toUpperCase()}.`
+        console.error(`[TV] Gagal memuat data Proteksi ${period.toUpperCase()}:`, error)
+        setProteksiError((current) => ({ ...current, [period]: message }))
+      } finally {
+        if (!cancelled) {
+          setProteksiLoading((current) => ({ ...current, [period]: false }))
+        }
+      }
+    }
+
+    const loadProteksi = async () => {
+      await loadPeriod("today")
+      if (cancelled) return
+      await loadPeriod("mtd")
+    }
+
+    void loadProteksi()
+    const refreshTimer = window.setInterval(() => {
+      void loadProteksi()
+    }, 5 * 60 * 1000)
+
+    return () => {
+      cancelled = true
+      window.clearInterval(refreshTimer)
+    }
+  }, [visibleSlides.proteksi])
+
+  useEffect(() => {
     if (
       !slides[activeSlide]?.key.startsWith("incentive-products-") ||
       eligibleProducts.length === 0
@@ -773,6 +864,11 @@ function TVSlideshow({
 
   if (receiptPages.length === 0) receiptPages.push([])
 
+  const todayProteksiRows = proteksiRankings?.today.rows ?? []
+  const mtdProteksiRows = proteksiRankings?.mtd.rows ?? []
+  const todayProteksiError = proteksiError.today
+  const mtdProteksiError = proteksiError.mtd
+
   const latestRankingByGroup = new Map<string, RankingRow[]>()
 
   const contentSlides: Array<{
@@ -793,6 +889,8 @@ function TVSlideshow({
     products?: IncentiveBoomsaleRow[]
 
     media?: TvMediaSlide
+
+    proteksi?: TVProteksiPage
   }> = [
     ...[
       { key: "today" as const, label: "PERFORMANCE TODAY", rows: todayRanking },
@@ -882,12 +980,43 @@ function TVSlideshow({
         })
       }),
 
+    ...(visibleSlides.proteksi
+      ? [
+          {
+            key: "proteksi-today",
+            label: "PROTEKSI TODAY",
+            subtitle: todayProteksiError
+              ? "GAGAL MEMUAT DATA"
+              : proteksiLoading.today
+                ? "MEMUAT DATA"
+                : "RANKING CR PROTEKSI",
+            ranking: [] as RankingRow[],
+            proteksi: { period: "today" as const, rows: todayProteksiRows },
+          },
+          {
+            key: "proteksi-mtd",
+            label: "PROTEKSI MTD",
+            subtitle: mtdProteksiError
+              ? "GAGAL MEMUAT DATA"
+              : proteksiLoading.mtd
+                ? "MEMUAT DATA"
+                : "RANKING CR PROTEKSI",
+            ranking: [] as RankingRow[],
+            proteksi: { period: "mtd" as const, rows: mtdProteksiRows },
+          },
+        ]
+      : []),
+
     ...(visibleSlides.dept
       ? [
           {
             key: "dept",
             label: "PERFORMANCE DEPARTEMEN",
-            subtitle: "SBD vs MTD",
+            subtitle: deptError
+              ? "MENAMPILKAN SALES_DATA · TARGET/TREND SHEET LAMBAT"
+              : deptLoading
+                ? "MENAMPILKAN SALES_DATA · MEMUAT TARGET/TREND"
+                : "SBD vs MTD",
             ranking: [] as Array<{
               nama: string
               achievement: number
@@ -1260,6 +1389,9 @@ function TVSlideshow({
 
   const mtdDeptRows =
     deptMtd?.departments?.filter((item) => item.kind !== "zone") ?? []
+  const mtdHasTargets = mtdDeptRows.some(
+    (item) => typeof item.target === "number" && item.target > 0,
+  )
 
   const getDeptAchievement = (item: {
     achievement?: number
@@ -1272,6 +1404,19 @@ function TVSlideshow({
 
     return 0
   }
+
+  const hasDeptAchievement = (item: {
+    achievement?: number
+    target?: number
+  }) =>
+    typeof item.achievement === "number" ||
+    (typeof item.target === "number" && item.target > 0)
+
+  const getDeptRankingValue = (item: {
+    achievement?: number
+    target?: number
+    value: number
+  }) => (mtdHasTargets ? getDeptAchievement(item) : item.value)
 
   const getAchievementBadgeStyle = (achievement?: number) => {
     if (typeof achievement !== "number")
@@ -1290,12 +1435,12 @@ function TVSlideshow({
 
   const topDept =
     [...mtdDeptRows].sort(
-      (left, right) => getDeptAchievement(right) - getDeptAchievement(left),
+      (left, right) => getDeptRankingValue(right) - getDeptRankingValue(left),
     )[0] ?? null
 
   const bottomDept =
     [...mtdDeptRows].sort(
-      (left, right) => getDeptAchievement(left) - getDeptAchievement(right),
+      (left, right) => getDeptRankingValue(left) - getDeptRankingValue(right),
     )[0] ?? null
 
   const zoneOrder = ["Hobbies & Lifestyle", "Home Improvement", "Home Living"]
@@ -1646,6 +1791,8 @@ function TVSlideshow({
     visibleSlides.mtd,
 
     visibleSlides.fullmonth,
+
+    visibleSlides.proteksi,
 
     visibleSlides.dept,
 
@@ -2529,6 +2676,13 @@ function TVSlideshow({
                     </div>
                   </div>
                 </div>
+              ) : active.proteksi ? (
+                <ProteksiTVSlide
+                  period={active.proteksi.period}
+                  rows={active.proteksi.rows}
+                  loading={proteksiLoading[active.proteksi.period]}
+                  error={proteksiError[active.proteksi.period]}
+                />
               ) : active.media ? (
                 active.media.mimeType === "video/tiktok" ? (
                   <div
@@ -4298,7 +4452,7 @@ function TVSlideshow({
                             ),
                           }}
                         >
-                          {topDept
+                          {topDept && hasDeptAchievement(topDept)
                             ? getDeptAchievement(topDept).toFixed(1)
                             : "—"}
                           %
@@ -4372,7 +4526,7 @@ function TVSlideshow({
                             ),
                           }}
                         >
-                          {bottomDept
+                          {bottomDept && hasDeptAchievement(bottomDept)
                             ? getDeptAchievement(bottomDept).toFixed(1)
                             : "—"}
                           %
@@ -5154,6 +5308,72 @@ export default function AdminDashboard({ user, onLogout }: Props) {
 
   const [deptLoading, setDeptLoading] = useState(false)
 
+  const [deptError, setDeptError] = useState("")
+
+  const salesFallbackSbd = useMemo(
+    () =>
+      buildDeptPeriodFromSalesByDepartment(
+        teamTodayEmployees,
+        dailyDate || undefined,
+        deptSbd,
+      ),
+    [teamTodayEmployees, dailyDate, deptSbd],
+  )
+
+  const salesFallbackMtd = useMemo(
+    () =>
+      buildDeptPeriodFromSalesByDepartment(
+        teamMtdEmployees,
+        dailyDate || undefined,
+        deptMtd,
+      ),
+    [teamMtdEmployees, dailyDate, deptMtd],
+  )
+
+  const tvDeptSbd =
+    salesFallbackSbd.total > 0 && (deptSbd?.total ?? 0) === 0
+      ? salesFallbackSbd
+      : deptSbd
+
+  const tvDeptMtd =
+    salesFallbackMtd.total > 0 && (deptMtd?.total ?? 0) === 0
+      ? salesFallbackMtd
+      : deptMtd
+
+  const salesFallbackTrend = useMemo<DeptTrendData>(() => {
+    const departments = salesFallbackSbd.departments.filter(
+      (department) => department.kind === "dept",
+    )
+    if (salesFallbackSbd.total <= 0) return { labels: [], points: [] }
+
+    const day = Number(
+      new Intl.DateTimeFormat("en-GB", {
+        timeZone: "Asia/Jakarta",
+        day: "2-digit",
+      }).format(new Date()),
+    )
+    return {
+      labels: departments.map((department) => department.label),
+      points: [
+        {
+          date: dailyDate || salesFallbackSbd.date || "Hari ini",
+          day,
+          deptValues: departments.map((department) => department.value),
+          deptAchievements: departments.map(
+            (department) => department.achievement ?? 0,
+          ),
+        },
+      ],
+    }
+  }, [salesFallbackSbd, dailyDate])
+
+  const tvDeptTrend =
+    deptTrend?.points.length
+      ? deptTrend
+      : salesFallbackTrend.points.length
+        ? salesFallbackTrend
+        : deptTrend
+
   const [receiptRows, setReceiptRows] = useState<IncentiveReceiptRow[]>([])
 
   const [receiptLoading, setReceiptLoading] = useState(false)
@@ -5371,9 +5591,14 @@ export default function AdminDashboard({ user, onLogout }: Props) {
   }, [])
 
   useEffect(() => {
+    const shouldLoadDept =
+      page === "dept" || (page === "tv" && tvDisplaySettings.dept)
+    if (!shouldLoadDept || loading) return
+
     let cancelled = false
 
     setDeptLoading(true)
+    setDeptError("")
 
     fetchPencapaianDept()
 
@@ -5385,6 +5610,18 @@ export default function AdminDashboard({ user, onLogout }: Props) {
         setDeptMtd(r.mtd)
 
         setDeptTrend(r.trend)
+
+        if (!r.sbd || !r.mtd || r.trend.points.length === 0) {
+          setDeptError("Sheet Pencapaian Dept tidak mengembalikan data lengkap.")
+        }
+      })
+
+      .catch((error: unknown) => {
+        if (cancelled) return
+        const message =
+          error instanceof Error ? error.message : String(error)
+        console.error("[TV] Gagal memuat data departemen:", error)
+        setDeptError(message)
       })
 
       .finally(() => {
@@ -5394,7 +5631,7 @@ export default function AdminDashboard({ user, onLogout }: Props) {
     return () => {
       cancelled = true
     }
-  }, [dailyDate])
+  }, [dailyDate, loading, page, tvDisplaySettings.dept])
 
   useEffect(() => {
     if (page !== "receipt-segment") return
@@ -5492,10 +5729,6 @@ export default function AdminDashboard({ user, onLogout }: Props) {
       )
   }, [reload, user.nik])
 
-  // Full Month: pakai ranking MTD tapi achievement dihitung vs full month target
-
-  // Scale factor: prorated MTD target → full month target
-
   const fmScale =
     mtdPerf.targetMTD && mtdPerf.targetMTD > 0
       ? mtdPerf.target / mtdPerf.targetMTD
@@ -5512,25 +5745,40 @@ export default function AdminDashboard({ user, onLogout }: Props) {
     )
   }
 
-  const fullMonthRanking = (mtdPerf.ranking ?? [])
-    .filter((r) => !isSupervisorRow(r))
-    .map((r) => {
-      const fmTarget =
-        r.fullMonthTarget ?? (r.target ? Math.round(r.target * fmScale) : 0)
+  const mtdTeamRanking = teamMtdEmployees
+    .filter((row) => !isSupervisorRow(row))
+    .map((row) => ({
+      ...row,
+      value: row.sales,
+      target: row.targetSales,
+      protectionQty: row.proteksi,
+      achievement: Number.isFinite(row.achievement) ? row.achievement : 0,
+    }))
+    .sort(
+      (left, right) =>
+        right.achievement - left.achievement ||
+        right.value - left.value ||
+        left.nik.localeCompare(right.nik, "id"),
+    )
+    .map((row, index) => ({ ...row, rank: index + 1 }))
+
+  const fullMonthRanking = mtdTeamRanking
+    .map((row) => {
+      const target =
+        row.fullMonthTargetSales ??
+        (row.target > 0 ? Math.round(row.target * fmScale) : 0)
 
       return {
-        ...r,
-
-        target: fmTarget,
-
+        ...row,
+        target,
         achievement:
-          fmTarget > 0
-            ? parseFloat(((r.value / fmTarget) * 100).toFixed(1))
+          target > 0
+            ? parseFloat(((row.value / target) * 100).toFixed(1))
             : 0,
       }
     })
-    .sort((a, b) => b.achievement - a.achievement)
-    .map((r, i) => ({ ...r, rank: i + 1 }))
+    .sort((left, right) => right.achievement - left.achievement)
+    .map((row, index) => ({ ...row, rank: index + 1 }))
 
   const dailyTarget =
     targetFormula.dailyTarget > 0 ? targetFormula.dailyTarget : todayPerf.target
@@ -5577,7 +5825,9 @@ export default function AdminDashboard({ user, onLogout }: Props) {
   const ranking =
     page === "fullmonth"
       ? fullMonthRanking
-      : (pd.ranking ?? [])
+      : page === "mtd"
+        ? mtdTeamRanking
+        : (pd.ranking ?? [])
           .filter((r) => !isSupervisorRow(r))
           .map((r) => {
             const target = r.target && r.target > 0 ? r.target : effectiveTarget
@@ -5655,6 +5905,28 @@ export default function AdminDashboard({ user, onLogout }: Props) {
           }
         })
       : todayTvRanking
+
+  const mtdTvRankingForDisplay = (mtdPerf.ranking ?? [])
+    .filter((row) => row.value > 0 && !isSupervisorRow(row))
+    .sort(
+      (left, right) =>
+        right.achievement - left.achievement ||
+        right.value - left.value ||
+        left.nik.localeCompare(right.nik, "id"),
+    )
+    .map((row, index) => ({
+      rank: index + 1,
+      nama: row.nama,
+      jobTitle:
+        row.jobTitle ||
+        users.find((candidate) => niksMatch(candidate.nik, row.nik))
+          ?.jobTitle ||
+        "",
+      protectionQty: row.protectionQty,
+      value: row.value,
+      target: row.target,
+      achievement: Number.isFinite(row.achievement) ? row.achievement : 0,
+    }))
 
   const fullMonthEmployeeRows = teamMtdEmployees
 
@@ -5872,6 +6144,13 @@ export default function AdminDashboard({ user, onLogout }: Props) {
       label: "Departemen",
       icon: "🏬",
       sub: "SBD & MTD",
+    },
+
+    {
+      key: "proteksi" as NavPage,
+      label: "Proteksi",
+      icon: "🛡️",
+      sub: "Today & MTD",
     },
 
     {
@@ -6301,7 +6580,7 @@ export default function AdminDashboard({ user, onLogout }: Props) {
               ...r,
               achievement: Number.isFinite(r.achievement) ? r.achievement : 0,
             }))}
-            mtdRanking={(mtdPerf.ranking ?? []).map((r) => ({
+            mtdRanking={mtdTvRankingForDisplay.map((r) => ({
               ...r,
               achievement: Number.isFinite(r.achievement) ? r.achievement : 0,
             }))}
@@ -6319,17 +6598,21 @@ export default function AdminDashboard({ user, onLogout }: Props) {
                 : null
             }
             visibleSlides={tvDisplaySettings}
-            deptSbd={deptSbd}
-            deptMtd={deptMtd}
-            deptTrend={deptTrend}
+            deptSbd={tvDeptSbd}
+            deptMtd={tvDeptMtd}
+            deptTrend={tvDeptTrend}
+            deptLoading={deptLoading}
+            deptError={deptError}
             tvMedia={tvMedia}
             socialVideos={tvSocialVideos}
           />
         )}
+        {page === "proteksi" && <ProteksiRanking />}
         {/* ── Konten Laporan (Today / MTD / Full Month / YTD) ─────────── */}
         {page !== "setting" &&
           page !== "receipt" &&
           page !== "receipt-segment" &&
+          page !== "proteksi" &&
           page !== "tv" && (
           <>
             {/* Page title */}

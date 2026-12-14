@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { fetchPencapaianDept } from './deptApi'
+import {
+  buildDeptPeriodFromSalesByDepartment,
+  fetchPencapaianDept,
+} from './deptApi'
 
 function csvResponse(text: string) {
   return new Response(text, { status: 200, headers: { 'Content-Type': 'text/csv' } })
@@ -221,5 +224,34 @@ describe('fetchPencapaianDept', () => {
     expect(
       result.sbd?.departments.find(department => department.label === 'Automotive')?.value,
     ).toBe(250)
+  })
+})
+
+describe('buildDeptPeriodFromSalesByDepartment', () => {
+  it('aggregates employee department sales into department and zone totals', () => {
+    const result = buildDeptPeriodFromSalesByDepartment(
+      [
+        {
+          salesByDepartment: {
+            Automotive: 200,
+            Electrical: 75,
+            Appliances: 125,
+            Unknown: 999,
+          },
+        },
+        { salesByDepartment: { Automotve: 50, Electrical: 25 } },
+      ],
+      '14-12-2026',
+    )
+
+    expect(result.total).toBe(475)
+    expect(result.departments.find(item => item.label === 'Automotive')?.value).toBe(250)
+    expect(result.zones).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ zone: 'Hobbies & Lifestyle', value: 250 }),
+        expect.objectContaining({ zone: 'Home Improvement', value: 100 }),
+        expect.objectContaining({ zone: 'Home Living', value: 125 }),
+      ]),
+    )
   })
 })

@@ -141,6 +141,7 @@ export function useAtlasData() {
 
 export function DataProvider({ children }: { children: ReactNode }) {
   const reloadRequestIdRef = useRef(0)
+  const menuConfigRequestInFlightRef = useRef(false)
 
   const [data, setData] =
     useState<Omit<AtlasData, "reload" | "reloadMenuConfig">>({
@@ -180,16 +181,25 @@ export function DataProvider({ children }: { children: ReactNode }) {
     })
 
   const reloadMenuConfig = useCallback(() => {
+    if (menuConfigRequestInFlightRef.current) return
+    menuConfigRequestInFlightRef.current = true
+
     fetchMenuConfig()
       .then((menuConfig) => {
-        console.warn("[MENU-CONFIG] Polled:", JSON.stringify(menuConfig))
-
         setData((prev) => ({ ...prev, menuConfig }))
       })
-      .catch(() => {})
+      .catch((error: unknown) => {
+        console.warn(
+          "[MENU-CONFIG] Gagal memuat konfigurasi; konfigurasi terakhir tetap digunakan.",
+          error,
+        )
+      })
+      .finally(() => {
+        menuConfigRequestInFlightRef.current = false
+      })
   }, [])
 
-  // Fetch users + menu config on mount, then poll every 30s
+  // Fetch users + menu config on mount, then poll every 5 minutes.
 
   // Also re-fetch when tab becomes visible (handles background throttling)
 
@@ -198,11 +208,13 @@ export function DataProvider({ children }: { children: ReactNode }) {
       .then((users) => {
         if (users.length > 0) setData((prev) => ({ ...prev, users }))
       })
-      .catch(() => {})
+      .catch((error: unknown) => {
+        console.warn("[USERS] Gagal memuat daftar pengguna.", error)
+      })
 
     reloadMenuConfig()
 
-    const interval = setInterval(reloadMenuConfig, 30_000)
+    const interval = setInterval(reloadMenuConfig, 5 * 60_000)
 
     const onVisible = () => {
       if (document.visibilityState === "visible") reloadMenuConfig()

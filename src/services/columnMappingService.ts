@@ -11,6 +11,7 @@
  */
 
 import { writeColumnMappingsToSheet } from './loginTracker'
+import { fetchSpreadsheetText } from './spreadsheetFetch'
 
 export type DataFeature = 'Performance SID' | 'Performance Toko' | 'Target Management' | 'Member Tracking' | 'Category'
 
@@ -195,8 +196,11 @@ export const DEFAULT_COLUMN_MAPPINGS: ColumnMapping[] = [
 const STORAGE_KEY = 'atlas_column_mappings_v1'
 const COLUMN_MAPPING_SHEET = 'COLUMN_MAPPING'
 const SHEET_ID = '1mNGKDPFNnF1Ca0CtNzyriwTE8zjuwdJei0RafXxna38'
+const COLUMN_MAPPING_REFRESH_INTERVAL_MS = 5 * 60_000
 let columnMappingsCache: ColumnMapping[] | null = null
 let columnMappingSyncStarted = false
+let columnMappingRefreshInFlight: Promise<ColumnMapping[]> | null = null
+let lastColumnMappingRefreshAt = 0
 
 function parseCSV(text: string): string[][] {
   // Iterasi seluruh teks (bukan split per baris dulu) — sel yang mengandung
@@ -318,9 +322,10 @@ async function fetchColumnMappingsFromSheet(): Promise<ColumnMapping[] | null> {
 
   try {
     const url = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(COLUMN_MAPPING_SHEET)}&_t=${Date.now()}`
-    const res = await fetch(url, { cache: 'no-store' })
-    const text = await res.text()
-    if (!res.ok || text.trimStart().startsWith('<!')) throw new Error('Sheet unavailable')
+    const text = await fetchSpreadsheetText(url, COLUMN_MAPPING_SHEET, {
+      timeoutMs: 10_000,
+      retries: 0,
+    })
 
     const rows = parseCSV(text)
     const mappings = parseColumnMappingsFromRows(rows)
@@ -333,12 +338,24 @@ async function fetchColumnMappingsFromSheet(): Promise<ColumnMapping[] | null> {
 }
 
 export async function refreshColumnMappingsFromSheet(): Promise<ColumnMapping[]> {
-  const sharedMappings = await fetchColumnMappingsFromSheet()
-  if (sharedMappings && sharedMappings.length > 0) {
-    setColumnMappings(sharedMappings)
+  if (columnMappingRefreshInFlight) return columnMappingRefreshInFlight
+  if (Date.now() - lastColumnMappingRefreshAt < COLUMN_MAPPING_REFRESH_INTERVAL_MS) {
     return getColumnMappings()
   }
-  return getColumnMappings()
+
+  lastColumnMappingRefreshAt = Date.now()
+  const request = fetchColumnMappingsFromSheet()
+    .then((sharedMappings) => {
+      if (sharedMappings && sharedMappings.length > 0) {
+        setColumnMappings(sharedMappings)
+      }
+      return getColumnMappings()
+    })
+    .finally(() => {
+      columnMappingRefreshInFlight = null
+    })
+  columnMappingRefreshInFlight = request
+  return request
 }
 
 export function startColumnMappingSync(): void {
@@ -349,7 +366,7 @@ export function startColumnMappingSync(): void {
 
   window.setInterval(() => {
     void refreshColumnMappingsFromSheet()
-  }, 30_000)
+  }, COLUMN_MAPPING_REFRESH_INTERVAL_MS)
 
   window.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') {

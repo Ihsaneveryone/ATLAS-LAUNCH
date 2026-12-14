@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { buildTodayPerf, buildMTDPerf, fetchUsers, type DailySalesRow, type MTDRow } from './sheetsApi'
+import { buildTodayPerf, buildMTDPerf, fetchProteksiPeriod, fetchProteksiRankings, fetchUsers, type DailySalesRow, type MTDRow } from './sheetsApi'
 import { niksMatch, getNikVariants, canonicalNik, isValidNikFormat } from './nik'
 import { managerDepartments } from './supervisorPerformance'
 
@@ -67,6 +67,122 @@ describe('fetchUsers supervisor columns', () => {
       jobTitle: 'Manajer',
       password: '',
     })).toEqual(departments)
+  })
+})
+
+describe('fetchProteksiRankings', () => {
+  it('reports a clear timeout when the Proteksi sheet request is aborted', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new DOMException('signal is aborted without reason', 'AbortError')
+      }),
+    )
+
+    await expect(fetchProteksiRankings()).rejects.toThrow(
+      'Timeout membaca sheet "PROTEKSI" setelah 25 detik.',
+    )
+  })
+
+  it('requests only the period columns and sorts each result by percentage', async () => {
+    const row = (
+      nama: string,
+      jobTitle: string,
+      percentage: string,
+    ) => {
+      const values = Array.from({ length: 10 }, () => '')
+      values[0] = '123456'
+      values[1] = nama
+      values[2] = jobTitle
+      values[9] = percentage
+      return values
+    }
+
+    const toCsv = (rows: string[][]) => rows
+      .map((values) =>
+        values
+          .map((value) =>
+            /[",\n]/.test(value)
+              ? `"${value.replace(/"/g, '""')}"`
+              : value,
+          )
+          .join(','),
+      )
+      .join('\n')
+
+    const todayCsv = toCsv([
+      row('Advisor rendah', 'ADVISOR', '20,00%'),
+      row('Kasir', 'KASIR', ''),
+      row('Advisor tinggi', 'ADVISOR', '66,67%'),
+    ])
+    const mtdCsv = toCsv([
+      row('Advisor MTD rendah', 'ADVISOR', '25,00%'),
+      row('Kasir MTD', 'KASIR', ''),
+      row('Advisor MTD tinggi', 'ADVISOR', '70,00%'),
+    ])
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input))
+        return new Response(
+          url.searchParams.get('tq')?.startsWith('select A,')
+            ? todayCsv
+            : mtdCsv,
+          { status: 200 },
+        )
+      }),
+    )
+
+    const rankings = await fetchProteksiRankings()
+
+    const requests = vi.mocked(fetch).mock.calls.map(([input]) => new URL(String(input)))
+    expect(requests).toHaveLength(2)
+    expect(requests.map((url) => url.searchParams.get('tq'))).toEqual([
+      'select A,B,C,D,E,F,G,H,I,J where A is not null or B is not null or C is not null',
+      'select M,N,O,P,Q,R,S,T,U,V where M is not null or N is not null or O is not null',
+    ])
+    expect(rankings.today.headers).toEqual([
+      'NIK',
+      'NAMA',
+      'JOB TITLE',
+      'TRX ALL',
+      'TRX OFFLINE',
+      'VALUE',
+      'PRODUK > 300RB (OFFLINE)',
+      'PROTEKSI',
+      'PROTEKSI DARI ONLINE',
+      'CR PROTEKSI',
+    ])
+    expect(rankings.today.rows.map((item) => item.values[1])).toEqual([
+      'Advisor tinggi',
+      'Advisor rendah',
+      'Kasir',
+    ])
+    expect(rankings.today.rows.map((item) => item.percentage)).toEqual([
+      66.67,
+      20,
+      0,
+    ])
+    expect(rankings.mtd.rows.map((item) => item.values[1])).toEqual([
+      'Advisor MTD tinggi',
+      'Advisor MTD rendah',
+      'Kasir MTD',
+    ])
+    expect(rankings.today.rows[2].isKasir).toBe(true)
+    expect(rankings.mtd.rows[2].isKasir).toBe(true)
+  })
+
+  it('deduplicates concurrent requests for the same period', async () => {
+    const fetchMock = vi.fn(async () => new Response('', { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await Promise.all([
+      fetchProteksiPeriod('today'),
+      fetchProteksiPeriod('today'),
+    ])
+
+    expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 })
 

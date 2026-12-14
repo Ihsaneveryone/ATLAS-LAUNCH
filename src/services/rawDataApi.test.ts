@@ -1,9 +1,25 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { buildRawPerformance, fetchCopasS2TableData, fetchReceiptSegmentation, fetchTargets, salesContributionKeyForZone } from './rawDataApi'
+import { buildRawPerformance, fetchCopasS2TableData, fetchMenuConfig, fetchReceiptSegmentation, fetchTargets, salesContributionKeyForZone } from './rawDataApi'
 
 function csvResponse(text: string) {
   return new Response(text, { status: 200, headers: { 'Content-Type': 'text/csv' } })
 }
+
+describe('fetchMenuConfig', () => {
+  it('surfaces SETTING read failures rather than replacing config with an empty object', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      throw new DOMException('network unavailable', 'AbortError')
+    }))
+
+    try {
+      await expect(fetchMenuConfig()).rejects.toThrow(
+        'Tidak dapat membaca sheet "SETTING"',
+      )
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+})
 
 describe('buildRawPerformance', () => {
   beforeEach(() => {
@@ -129,7 +145,7 @@ describe('buildRawPerformance', () => {
     }
   })
 
-  it('reads the live SALES_DATA layout with TANGGAL in column O', async () => {
+  it('loads team performance from current-month SALES_DATA rows', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(new Date('2026-11-22T12:00:00+07:00'))
 
@@ -138,6 +154,8 @@ describe('buildRawPerformance', () => {
       const sheet = url.searchParams.get('sheet')
 
       if (sheet === 'SALES_DATA') {
+        expect(url.searchParams.get('tq')).toContain("where O >= date '2026-11-01'")
+        expect(url.searchParams.get('tq')).toContain("and O < date '2026-12-01'")
         return csvResponse([
           'NIK,NAMA,DATE,NO RECEIPT,ARTICLE CODE,ARTICLE NAME,DEPARTMENT,QUANTITY,PRICE,DISCOUNT,INCLUDE PPN,EXCLUDE PPN,JOBTITLE,CHANNEL,TANGGAL,ZONA',
           '191924,Manager Test,22/11/2026,R1,SKU1,Product,Dept,2,250000,0,500000,450000,,ONLINE,22-11-2026,Home Improvement',

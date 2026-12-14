@@ -1,3 +1,5 @@
+import { fetchSpreadsheetText } from './spreadsheetFetch'
+
 export const TV_MEDIA_FOLDER_URL = 'https://drive.google.com/drive/folders/164ITV_OLwMXw9LtWYY6Fo_JmmfzFQMda'
 const TV_MEDIA_ENDPOINT = 'https://script.google.com/macros/s/AKfycbyIL8ZMvUw81mrYBVUKpN2DqelSJm7wkgtR-5vHkeLvDbu0qORZxhc86RBdRp5hUrme/exec'
 const TV_SETTINGS_SHEET_ID = '1CBz9oPc9FMiEu545NX-wJZl_fzUsX_rqggtVwaAlM7k'
@@ -103,19 +105,9 @@ export async function fetchTvSocialVideos(): Promise<TvSocialVideo[]> {
   sheetUrl.searchParams.set('gid', TV_SETTINGS_MEDIA_GID)
   sheetUrl.searchParams.set('_t', String(Date.now()))
 
-  const sheetController = new AbortController()
-  const sheetTimeout = globalThis.setTimeout(() => sheetController.abort(), 15_000)
-  let response: Response
-  let csv: string
-  try {
-    response = await fetch(sheetUrl, { cache: 'no-store', signal: sheetController.signal })
-    csv = await response.text()
-  } finally {
-    globalThis.clearTimeout(sheetTimeout)
-  }
-  if (!response.ok || csv.trimStart().startsWith('<!')) {
-    throw new Error('Sheet MEDIA TV tidak dapat dibaca. Pastikan spreadsheet dapat dilihat oleh Atlas.')
-  }
+  const csv = await fetchSpreadsheetText(sheetUrl, 'MEDIA TV', {
+    timeoutMs: 20_000,
+  })
 
   const links = parseCsvRows(csv)
     .flat()

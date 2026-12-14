@@ -9,6 +9,7 @@ import type { DailyTrend, PerformanceData, KPIItem } from '../data/mockData'
 import { YTD_PERFORMANCE } from '../data/mockData'
 import { getConfiguredColumnIndex } from './columnMappingService'
 import { niksMatch, canonicalNik, isValidNikFormat, looksLikeNik, getNikVariants } from './nik'
+import { fetchSpreadsheetText } from './spreadsheetFetch'
 
 const SHEET_ID = '1mNGKDPFNnF1Ca0CtNzyriwTE8zjuwdJei0RafXxna38'
 const SALES_DATA_SHEET_ID = '1CBz9oPc9FMiEu545NX-wJZl_fzUsX_rqggtVwaAlM7k'
@@ -31,12 +32,12 @@ function sheetUrl(name: string, gid?: number, spreadsheetId = SHEET_ID) {
 async function fetchCSV(name: string, gid?: number, retries = 2, spreadsheetId = SHEET_ID): Promise<string[][]> {
   let lastErr: unknown
   for (let attempt = 0; attempt <= retries; attempt++) {
-    const controller = new AbortController()
-    const timeout = setTimeout(() => controller.abort(), 25_000)
     try {
-      const res = await fetch(sheetUrl(name, gid, spreadsheetId), { cache: 'no-store', signal: controller.signal })
-      const text = await res.text()
-      if (!res.ok || text.trimStart().startsWith('<!')) throw new Error(`Sheet "${name}" tidak bisa dibaca`)
+      const text = await fetchSpreadsheetText(
+        sheetUrl(name, gid, spreadsheetId),
+        name,
+        { timeoutMs: 25_000, retries: 0 },
+      )
       // Koneksi yang terputus di tengah download (umum utk sheet besar) tidak selalu
       // membuat fetch() melempar error — hasilnya CSV terpotong dengan sel berkutip
       // yang tidak tertutup. Deteksi lewat jumlah tanda kutip ganjil lalu retry.
@@ -45,12 +46,9 @@ async function fetchCSV(name: string, gid?: number, retries = 2, spreadsheetId =
       return parseCSV(text)
     } catch (e) {
       lastErr = e
-      if (e instanceof DOMException && e.name === 'AbortError') break
       // Google Sheets gviz kadang gagal sesaat (rate-limit/hiccup/koneksi terputus untuk sheet besar)
       // — beri jeda lalu coba lagi sebelum menyerah ke nama sheet kandidat lain yang bisa nyasar ke tab yang salah.
       if (attempt < retries) await new Promise(r => setTimeout(r, 200 * (attempt + 1)))
-    } finally {
-      clearTimeout(timeout)
     }
   }
   throw lastErr
@@ -78,18 +76,15 @@ async function fetchProjectedSalesCSV(nik: string, retries = 1): Promise<string[
 
   let lastErr: unknown
   for (let attempt = 0; attempt <= retries; attempt++) {
-    const controller = new AbortController()
-    const timeout = setTimeout(() => controller.abort(), 12_000)
     try {
-      const res = await fetch(url, { cache: 'no-store', signal: controller.signal })
-      const text = await res.text()
-      if (!res.ok || text.trimStart().startsWith('<!')) throw new Error('Data sales per-NIK tidak bisa dibaca')
+      const text = await fetchSpreadsheetText(url, 'Data sales per-NIK', {
+        timeoutMs: 20_000,
+        retries: 0,
+      })
       return parseCSV(text)
     } catch (error) {
       lastErr = error
       if (attempt < retries) await new Promise(resolve => setTimeout(resolve, 250))
-    } finally {
-      clearTimeout(timeout)
     }
   }
   throw lastErr
@@ -112,20 +107,15 @@ async function fetchProjectedTeamSalesCSV(retries = 1): Promise<string[][]> {
 
   let lastErr: unknown
   for (let attempt = 0; attempt <= retries; attempt++) {
-    const controller = new AbortController()
-    const timeout = setTimeout(() => controller.abort(), 20_000)
     try {
-      const res = await fetch(url, { cache: 'no-store', signal: controller.signal })
-      const text = await res.text()
-      if (!res.ok || text.trimStart().startsWith('<!')) {
-        throw new Error('Data ranking tim tidak bisa dibaca')
-      }
+      const text = await fetchSpreadsheetText(url, 'Data ranking tim', {
+        timeoutMs: 25_000,
+        retries: 0,
+      })
       return parseCSV(text)
     } catch (error) {
       lastErr = error
       if (attempt < retries) await new Promise(resolve => setTimeout(resolve, 250))
-    } finally {
-      clearTimeout(timeout)
     }
   }
   throw lastErr
@@ -583,12 +573,7 @@ export async function fetchReceiptSegmentation(dateFilter = ''): Promise<Receipt
     `https://docs.google.com/spreadsheets/d/${SALES_DATA_SHEET_ID}/gviz/tq` +
     `?tqx=out:csv&sheet=SALES_DATA&tq=${encodeURIComponent(query)}&_t=${Date.now()}`
 
-  const res = await fetch(url, { cache: 'no-store' })
-  const text = await res.text()
-  if (!res.ok || text.trimStart().startsWith('<!')) {
-    throw new Error('Data segmentasi receipt tidak dapat dibaca.')
-  }
-
+  const text = await fetchSpreadsheetText(url, 'Data segmentasi receipt')
   const rows = parseCSV(text)
   if (rows.length < 2) {
     return buildEmptyReceiptSegmentation()
@@ -860,7 +845,7 @@ export async function fetchRawTransactions(
   let matrixFallback: { rows: string[][]; name: string } | null = null
   for (const [candidate, gid, spreadsheetId] of candidates) {
     try {
-      let candidateRows = candidate === 'SALES_DATA' && includeTeamRanking
+      let candidateRows = candidate === 'SALES_DATA' && (includeTeamRanking || loadAllTransactions)
         ? await fetchProjectedTeamSalesCSV()
         : !loadAllTransactions && preferredNik && candidate === 'SALES_DATA'
           ? await fetchProjectedSalesCSV(preferredNik)
@@ -941,7 +926,7 @@ export async function fetchRawTransactions(
   if (!raw) {
     for (const [candidate, gid, spreadsheetId] of candidates) {
       try {
-        const candidateRows = candidate === 'SALES_DATA' && includeTeamRanking
+        const candidateRows = candidate === 'SALES_DATA' && (includeTeamRanking || loadAllTransactions)
           ? await fetchProjectedTeamSalesCSV()
           : !loadAllTransactions && preferredNik && candidate === 'SALES_DATA'
             ? await fetchProjectedSalesCSV(preferredNik)
@@ -1129,11 +1114,10 @@ export async function fetchRawTransactions(
 }
 
 export async function fetchSIDDataSignature(): Promise<string> {
-  const response = await fetch(sheetUrl('COPAS S2', SID_RAW_DATA_GID), { cache: 'no-store' })
-  const text = await response.text()
-  if (!response.ok || text.trimStart().startsWith('<!')) {
-    throw new Error(`Sheet SID COPAS S2 tidak bisa diperiksa (HTTP ${response.status})`)
-  }
+  const text = await fetchSpreadsheetText(
+    sheetUrl('COPAS S2', SID_RAW_DATA_GID),
+    'SID COPAS S2',
+  )
 
   let hash = 2166136261
   for (let index = 0; index < text.length; index += 1) {
@@ -1190,27 +1174,23 @@ export async function fetchSettings(): Promise<KPISetting[]> {
 // Baris format: CONFIG | MENU_FORECASTING | FALSE | keterangan
 // Berlaku global untuk semua device yang baca sheet ini
 export async function fetchMenuConfig(): Promise<Record<string, boolean>> {
-  try {
-    const rows = await fetchCSV('SETTING')
-    const cfg: Record<string, boolean> = {}
-    const sectionIdx = getConfiguredColumnIndex('SETTING', 'SETTING_SECTION', 0)
-    const namaIdx = getConfiguredColumnIndex('SETTING', 'SETTING_NAMA', 1)
-    const aktifIdx = getConfiguredColumnIndex('SETTING', 'SETTING_AKTIF', 2)
-    for (const row of rows) {
-      const section = c(row, sectionIdx).toUpperCase().trim()
-      const key     = c(row, namaIdx).toUpperCase().trim()
-      const val     = c(row, aktifIdx).toUpperCase().trim()
-      const configPrefix = key.startsWith('MENU_') ? 'MENU_' : key.startsWith('TV_') ? 'TV_' : null
-      if (section === 'CONFIG' && configPrefix) {
-        // MENU_FORECASTING → 'forecasting'; TV_TODAY → 'tv_today'
-        const configKey = key.replace(configPrefix, '').toLowerCase()
-        cfg[configPrefix === 'TV_' ? `tv_${configKey}` : configKey] = val !== 'FALSE'
-      }
+  const rows = await fetchCSV('SETTING', undefined, 0)
+  const cfg: Record<string, boolean> = {}
+  const sectionIdx = getConfiguredColumnIndex('SETTING', 'SETTING_SECTION', 0)
+  const namaIdx = getConfiguredColumnIndex('SETTING', 'SETTING_NAMA', 1)
+  const aktifIdx = getConfiguredColumnIndex('SETTING', 'SETTING_AKTIF', 2)
+  for (const row of rows) {
+    const section = c(row, sectionIdx).toUpperCase().trim()
+    const key     = c(row, namaIdx).toUpperCase().trim()
+    const val     = c(row, aktifIdx).toUpperCase().trim()
+    const configPrefix = key.startsWith('MENU_') ? 'MENU_' : key.startsWith('TV_') ? 'TV_' : null
+    if (section === 'CONFIG' && configPrefix) {
+      // MENU_FORECASTING → 'forecasting'; TV_TODAY → 'tv_today'
+      const configKey = key.replace(configPrefix, '').toLowerCase()
+      cfg[configPrefix === 'TV_' ? `tv_${configKey}` : configKey] = val !== 'FALSE'
     }
-    return cfg
-  } catch {
-    return {}
   }
+  return cfg
 }
 
 // ─── Fetch TARGET ─────────────────────────────────────────────────────────────

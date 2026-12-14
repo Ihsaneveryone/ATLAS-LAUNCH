@@ -2,6 +2,7 @@ import {
   buildBestProductReport,
   fetchBestProductRows,
 } from './bestProductApi'
+import { fetchSpreadsheetText } from './spreadsheetFetch'
 
 const SHEET_ID = '1mNGKDPFNnF1Ca0CtNzyriwTE8zjuwdJei0RafXxna38'
 
@@ -173,6 +174,8 @@ const LEAF_DEPT_INDEXES = DEPT_NODES
   .filter(({ node }) => node.kind === 'dept')
   .map(({ index }) => index)
 
+let deptPerformanceRequest: Promise<DeptPerformanceData> | null = null
+
 async function fetchSheetRange(range: string): Promise<string[][]> {
   const url = new URL(`https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq`)
   url.searchParams.set('tqx', 'out:csv')
@@ -180,11 +183,11 @@ async function fetchSheetRange(range: string): Promise<string[][]> {
   url.searchParams.set('range', range)
   url.searchParams.set('_t', String(Date.now()))
 
-  const res = await fetch(url, { cache: 'no-store' })
-  const text = await res.text()
-  if (!res.ok || text.trimStart().startsWith('<!')) {
-    throw new Error(`Range "${range}" di sheet "Pencapaian Dept" tidak bisa dibaca`)
-  }
+  const text = await fetchSpreadsheetText(
+    url,
+    `Pencapaian Dept (${range})`,
+    { timeoutMs: 25_000, retries: 0 },
+  )
   return parseCSV(text)
 }
 
@@ -431,6 +434,41 @@ function findDepartmentIndex(value: string): number {
   return bestDistance <= 2 && !isAmbiguous ? bestIndex : -1
 }
 
+export function buildDeptPeriodFromSalesByDepartment(
+  employees: Array<{ salesByDepartment: Record<string, number> }>,
+  date?: string,
+  targetPeriod?: DeptPeriodData | null,
+): DeptPeriodData {
+  const values = DEPT_NODES.map(() => 0)
+
+  for (const employee of employees) {
+    for (const [name, rawValue] of Object.entries(employee.salesByDepartment)) {
+      const index = findDepartmentIndex(name)
+      const value = Number(rawValue)
+      if (
+        index < 0 ||
+        DEPT_NODES[index].kind !== 'dept' ||
+        !Number.isFinite(value)
+      ) {
+        continue
+      }
+      values[index] += value
+    }
+  }
+
+  const targets = targetPeriod
+    ? DEPT_NODES.map((node) =>
+        targetPeriod.departments.find(
+          (department) =>
+            normalizeDepartmentName(department.label) ===
+            normalizeDepartmentName(node.label),
+        )?.target,
+      )
+    : undefined
+
+  return buildPeriodData(date, values.map(String), targets)
+}
+
 function buildFullMonthTargets(rows: string[][]): (number | undefined)[] {
   const targetsByDepartment = new Map<number, number>()
   let zoneTotalIndex = 0
@@ -481,7 +519,7 @@ function buildDeptTrendData(sbdHeaderRow: string[], sbdDataRows: string[][], sbd
   return { labels, points }
 }
 
-export async function fetchPencapaianDept(): Promise<DeptPerformanceData> {
+async function loadPencapaianDept(): Promise<DeptPerformanceData> {
   const [salesRange, targetRange, fullMonthDepartmentTargets] = await Promise.all([
     fetchSheetRange('M76:AS98'),
     fetchSheetRange('U3:AR33'),
@@ -581,4 +619,13 @@ export async function fetchPencapaianDept(): Promise<DeptPerformanceData> {
     : null
 
   return { sbd, mtd, fullMonth, trend }
+}
+
+export function fetchPencapaianDept(): Promise<DeptPerformanceData> {
+  if (!deptPerformanceRequest) {
+    deptPerformanceRequest = loadPencapaianDept().finally(() => {
+      deptPerformanceRequest = null
+    })
+  }
+  return deptPerformanceRequest
 }

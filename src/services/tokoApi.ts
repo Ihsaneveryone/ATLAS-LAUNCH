@@ -1,4 +1,5 @@
 import { getConfiguredColumnIndex } from './columnMappingService'
+import { fetchSpreadsheetText } from './spreadsheetFetch'
 
 const SHEET_ID = '1mNGKDPFNnF1Ca0CtNzyriwTE8zjuwdJei0RafXxna38'
 
@@ -79,17 +80,9 @@ export interface TokoRow {
 
 export async function fetchPencapaianToko(): Promise<TokoRow[]> {
   const url = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent('Pencapaian Toko')}&_t=${Date.now()}`
-  const controller = new AbortController()
-  const timeout = setTimeout(() => controller.abort(), 20_000)
-  let res: Response
-  let text: string
-  try {
-    res = await fetch(url, { cache: 'no-store', signal: controller.signal })
-    text = await res.text()
-  } finally {
-    clearTimeout(timeout)
-  }
-  if (!res.ok || text.trimStart().startsWith('<!')) throw new Error('Sheet "Pencapaian Toko" tidak bisa dibaca')
+  const text = await fetchSpreadsheetText(url, 'Pencapaian Toko', {
+    timeoutMs: 20_000,
+  })
   const raw = parseCSV(text)
   const dateIdx = getConfiguredColumnIndex('Pencapaian Toko', 'TOKO_DATE', 1)
   const salesDailyIdx = getConfiguredColumnIndex('Pencapaian Toko', 'TOKO_SALES_DAILY', 9)
